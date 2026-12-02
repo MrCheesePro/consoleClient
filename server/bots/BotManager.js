@@ -1,6 +1,6 @@
 import BotSession from './BotSession.js';
 import WallBot, { stripFormatting, parseTaxAmount, parseTaxDuration, parseRoleId } from './WallBot.js';
-import { parseFactionInfo, diffFaction, describeEvent, factionEmbeds } from './factionWatch.js';
+import { parseFactionInfo, diffFaction, describeEvent, factionEmbeds, factionListEmbed, recentActivity } from './factionWatch.js';
 import {
   getSettings, listAccounts, getAccountById, getLeaderboard, upsertLeaderboard,
   logChatLine, pruneChat,
@@ -404,7 +404,10 @@ export default class BotManager {
         }
         const key = faction.toLowerCase();
         const row = getFactionWatch.get(userId, key);
-        const { state, events } = diffFaction(row ? JSON.parse(row.state) : null, info, now);
+        const prev = row ? JSON.parse(row.state) : null;
+        const { state, events } = diffFaction(prev, info, now);
+        state.recent = recentActivity(prev?.recent, events, now);
+        state.msg = await this._postFactionEvents(userId, settings, info, events, state.recent, prev?.msg, now);
         upsertFactionWatch.run({
           user_id: userId, faction: key, name: info.name, state: JSON.stringify(state),
           online: JSON.stringify(Object.values(state.online)),
@@ -414,7 +417,6 @@ export default class BotManager {
         for (const e of events) {
           insertFactionLog.run({ user_id: userId, faction: key, kind: e.kind, text: e.kind === 'claims' ? describeEvent(info.name, e) : `${info.name}: ${describeEvent(info.name, e)}`, at: now });
         }
-        this._postFactionEvents(userId, settings, info, events);
       }
     } catch (e) {
       this.emitToUser(userId, { type: 'error', message: `Faction watch failed: ${e.message}` });
@@ -424,13 +426,38 @@ export default class BotManager {
     }
   }
 
-  // Webhook: the faction watch one, else the wall webhook, so an alert never goes nowhere.
-  _postFactionEvents(userId, settings, info, events) {
+  /**
+   * One live message per faction: posted once, then edited every poll so it always shows the
+   * current list and recent log-ons/log-offs. Claim changes are separate posts (they ping).
+   * Returns the live message id to keep in the faction's state. Webhook: the faction watch one,
+   * else the wall webhook, so an alert never goes nowhere.
+   */
+  async _postFactionEvents(userId, settings, info, events, recent, msgId, now) {
     const webhook = settings.fwatch_discord_webhook || settings.wall_discord_webhook;
-    if (!webhook || !events.length) return;
+    if (!webhook) return msgId;
     const role = settings.ping_fwatch_claims ? parseRoleId(settings.discord_ping_role) : null;
     for (const { embed, ping } of factionEmbeds(info.name, events, info)) {
       this.wallBot._postDiscord(userId, webhook, '', embed, ping ? role : null);
+    }
+    const body = JSON.stringify({ embeds: [factionListEmbed(info.name, info, recent, now)], allowed_mentions: { parse: [] } });
+    try {
+      if (msgId) {
+        const url = new URL(webhook);
+        url.pathname += `/messages/${msgId}`;
+        const res = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+        if (res.ok) return msgId;
+        // 404 = message deleted or the webhook changed: post a fresh one. Anything else, keep the
+        // id and try editing again next poll rather than piling up duplicates.
+        if (res.status !== 404) throw new Error(`HTTP ${res.status}`);
+      }
+      const url = new URL(webhook);
+      url.searchParams.set('wait', 'true');
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()).id;
+    } catch (e) {
+      this.emitToUser(userId, { type: 'error', message: `Faction watch: Discord list update failed: ${e.message}` });
+      return msgId;
     }
   }
 

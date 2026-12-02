@@ -2257,23 +2257,39 @@ test('diffFaction: first poll is silent, then joins, leaves, relogs and claim ch
   assert.equal(describeEvent('Silence', { kind: 'claims', from: 10, to: 9 }), 'Silence lost 1 claim (10 → 9)');
 });
 
-test('factionEmbeds: one activity embed per poll, a pinging embed per claim change', async () => {
-  const { factionEmbeds, factionPreview } = await import('../server/bots/factionWatch.js');
-  const info = { online: [{}, {}], offline: [{}], claims: 2055, maxClaims: 3500 };
-  const out = factionEmbeds('Silence', [
+test('factionListEmbed: live list with recent activity; factionEmbeds: one pinging embed per claim change', async () => {
+  const { factionEmbeds, factionListEmbed, recentActivity, factionPreview } = await import('../server/bots/factionWatch.js');
+  const now = 1_000_000_000;
+  const info = {
+    online: [{ name: 'Kamop', at: now - 134 * 60000, client: true }, { name: 'Bob', at: null, client: null }],
+    offline: [{ name: 'King_Cobra' }],
+    claims: 2055,
+    maxClaims: 3500,
+  };
+  const events = [
     { kind: 'join', player: 'Kamop', client: true },
     { kind: 'leave', player: 'King_Cobra', played: 134 * 60000 },
     { kind: 'claims', from: 2043, to: 2055 },
-  ], info);
-  assert.deepEqual(out.map((o) => o.ping), [false, true]);
-  assert.deepEqual(out[0].embed.fields.map((f) => f.name), ['Logged on', 'Logged off']);
-  assert.match(out[0].embed.fields[1].value, /King_Cobra\*\* · on for 2h 14m/);
-  assert.equal(out[0].embed.footer.text, '2/3 online · 2,055/3,500 claims');
-  assert.equal(out[1].embed.title, 'Silence claimed 12 claims');
-  assert.equal(out[1].embed.fields[2].value, '+12');
-  assert.deepEqual(factionEmbeds('Silence', [], info), []);
-  // A mass logoff stays under Discord's 1024-char field cap.
-  const many = Array.from({ length: 80 }, (_, i) => ({ kind: 'leave', player: `Player_${i}_longname`, played: 60000 }));
-  assert.ok(factionEmbeds('X', many, info)[0].embed.fields[0].value.length <= 1024);
+  ];
+  const recent = recentActivity([{ kind: 'join', player: 'Old', client: null, at: 1000 }], events, now);
+  assert.deepEqual(recent.map((e) => e.player), ['King_Cobra', 'Kamop', 'Old']);
+  assert.equal(recentActivity([], Array.from({ length: 30 }, () => events[0]), now).length, 10);
+
+  const list = factionListEmbed('Silence', info, recent, now);
+  assert.deepEqual(list.fields.map((f) => f.name), ['Online (2)', 'Offline (1)', 'Recent activity']);
+  assert.match(list.fields[0].value, /Kamop\*\* · 2h 14m 0s · Cosmic Client/);
+  assert.equal(list.fields[1].value, 'King_Cobra');
+  assert.match(list.fields[2].value, /^🔴 King_Cobra logged off after 2h 14m 0s · <t:1000000:R>/);
+  assert.match(list.fields[2].value, /🟢 Kamop logged on \(Cosmic Client\)/);
+  assert.deepEqual(factionListEmbed('Silence', info, [], now).fields.length, 2);
+
+  const out = factionEmbeds('Silence', events, info);
+  assert.deepEqual(out.map((o) => o.ping), [true]);
+  assert.equal(out[0].embed.title, 'Silence claimed 12 claims');
+  assert.equal(out[0].embed.fields[2].value, '+12');
+  assert.deepEqual(factionEmbeds('Silence', events.slice(0, 2), info), []);
+  // A huge roster stays under Discord's 1024-char field cap.
+  const many = { ...info, online: Array.from({ length: 80 }, (_, i) => ({ name: `Player_${i}_longname`, at: now, client: true })) };
+  assert.ok(factionListEmbed('X', many, [], now).fields[0].value.length <= 1024);
   assert.equal(factionPreview('Silence').length, 3);
 });

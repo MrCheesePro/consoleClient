@@ -275,7 +275,7 @@ async function renderFactionWatch() {
     fwatchSamples = res?.ok ? await res.json().catch(() => null) : null;
   }
   if (!fwatchSamples) { root.replaceChildren(el('p', 'dp-when', 'Preview failed.')); return; }
-  const names = ['Logons and logoffs', 'Claims gained', 'Claims lost'];
+  const names = ['Live faction list (edited every poll)', 'Claims gained', 'Claims lost'];
   root.replaceChildren(...fwatchSamples.map(({ embed: e, ping }, i) => embed({
     name: names[i] || 'Post', channel: 'fwatch', color: hex(e.color),
     ping: ping ? pingLine('ping_fwatch_claims') : null,

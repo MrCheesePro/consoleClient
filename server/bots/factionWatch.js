@@ -136,28 +136,43 @@ const n = (x) => Number(x).toLocaleString('en-US');
 // Discord caps a field value at 1024 chars; a mass logoff could pass it.
 const field = (name, lines) => ({ name, value: lines.join('\n').slice(0, 1024) || '​', inline: false });
 
+const RECENT_MAX = 10;
+
+/** Newest-first log-on/log-off lines kept in the faction's state for the live embed. */
+export function recentActivity(prev, events, now = Date.now()) {
+  const fresh = events.filter((e) => e.kind !== 'claims').reverse().map((e) => ({ ...e, at: now }));
+  return [...fresh, ...(prev || [])].slice(0, RECENT_MAX);
+}
+
 /**
- * The Discord embeds for one poll of one faction: an activity embed (logons/logoffs) and one
- * claims embed per change, which is the only kind that pings. `info` is the parseFactionInfo
- * result. The panel preview (GET /api/fwatch/preview) renders these same objects.
+ * The one live Discord message per faction, posted once and edited every poll: who's online, for
+ * how long and on what client, who's offline, and the last log-ons/log-offs.
+ */
+export function factionListEmbed(name, info, recent = [], now = Date.now()) {
+  const clientTag = (c) => (c === true ? ' · Cosmic Client' : c === false ? ' · no Cosmic Client' : '');
+  const online = info.online.map((m) => `🟢 **${m.name}**${m.at != null ? ` · ${formatDuration(now - m.at)}` : ''}${clientTag(m.client)}`);
+  const offline = info.offline.map((m) => m.name);
+  const activity = recent.map((e) => `${e.kind === 'join' ? '🟢' : '🔴'} ${describeEvent(name, e)} · <t:${Math.floor(e.at / 1000)}:R>`);
+  return {
+    color: COLOR_ACTIVITY,
+    title: name,
+    fields: [
+      field(`Online (${online.length})`, online),
+      field(`Offline (${offline.length})`, [offline.join(', ')]),
+      ...(activity.length ? [field('Recent activity', activity)] : []),
+    ],
+    footer: { text: `${n(info.claims ?? 0)}${info.maxClaims ? `/${n(info.maxClaims)}` : ''} claims · updated` },
+    timestamp: new Date(now).toISOString(),
+  };
+}
+
+/**
+ * Claim-change embeds for one poll, one per change; the only kind that pings. Log-ons/log-offs
+ * go in the live list (factionListEmbed) instead. The panel preview renders these same objects.
  */
 export function factionEmbeds(name, events, info) {
   const footer = { text: `${info.online.length}/${info.online.length + info.offline.length} online · ${n(info.claims ?? 0)}${info.maxClaims ? `/${n(info.maxClaims)}` : ''} claims` };
   const out = [];
-  const on = events.filter((e) => e.kind === 'join').map((e) =>
-    `🟢 **${e.player}**${e.client === true ? ' · Cosmic Client' : e.client === false ? ' · no Cosmic Client' : ''}`);
-  const off = events.filter((e) => e.kind === 'leave').map((e) => `🔴 **${e.player}** · on for ${formatDuration(e.played)}`);
-  if (on.length || off.length) {
-    out.push({
-      ping: false,
-      embed: {
-        color: COLOR_ACTIVITY,
-        title: `${name}: online activity`,
-        fields: [...(on.length ? [field('Logged on', on)] : []), ...(off.length ? [field('Logged off', off)] : [])],
-        footer,
-      },
-    });
-  }
   for (const e of events.filter((x) => x.kind === 'claims')) {
     const d = e.to - e.from;
     out.push({
@@ -179,14 +194,23 @@ export function factionEmbeds(name, events, info) {
 
 /** Sample posts for the panel preview: a mixed activity poll, a claim gain and a claim loss. */
 export function factionPreview(name = 'Silence') {
-  const info = { online: Array(13).fill({}), offline: Array(5).fill({}), claims: 2055, maxClaims: 3500 };
+  const now = Date.now();
+  const info = {
+    online: [
+      { name: 'Kamop', at: now - (14 * 60 + 43) * 60000, client: true },
+      { name: 'MadForPig', at: now - 38 * 60000, client: false },
+    ],
+    offline: [{ name: 'King_Cobra' }, { name: 'Erez' }],
+    claims: 2055,
+    maxClaims: 3500,
+  };
+  const recent = [
+    { kind: 'join', player: 'MadForPig', client: false, at: now - 38 * 60000 },
+    { kind: 'leave', player: 'King_Cobra', played: (2 * 60 + 14) * 60000, at: now - 52 * 60000 },
+  ];
   return [
-    ...factionEmbeds(name, [
-      { kind: 'join', player: 'Kamop', client: true },
-      { kind: 'join', player: 'MadForPig', client: false },
-      { kind: 'leave', player: 'King_Cobra', played: (2 * 60 + 14) * 60000 },
-      { kind: 'claims', from: 2043, to: 2055 },
-    ], info),
+    { ping: false, embed: factionListEmbed(name, info, recent, now) },
+    ...factionEmbeds(name, [{ kind: 'claims', from: 2043, to: 2055 }], info),
     ...factionEmbeds(name, [{ kind: 'claims', from: 2055, to: 2050 }], { ...info, claims: 2050 }),
   ];
 }
