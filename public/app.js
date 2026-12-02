@@ -459,6 +459,7 @@ $('use-btn').onclick = () => wsSend({ type: 'useItem', accountId: currentTarget(
 
 // ===== Leaderboard =====
 $('lb-refresh').onclick = () => wsSend({ type: 'refreshLeaderboard' });
+$('fwatch-dump').onclick = () => wsSend({ type: 'fwatchDump', faction: 'silence' }); // temporary
 
 // Populate a "which account does this job" dropdown from the accounts list.
 function fillAccountSelect(sel, value) {

@@ -66,6 +66,7 @@ export default class Hub {
       case 'equipArmor': bm.equipArmor(userId, target); break;
       case 'useItem': bm.useItem(userId, target); break;
       case 'refreshLeaderboard': bm.refreshLeaderboard(userId); break;
+      case 'fwatchDump': bm.dumpFactionReply(userId, msg.faction).catch(() => {}); break;
       // Echo for the client's own round-trip latency readout. Answers only the asking socket.
       case 'ping':
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'pong', t: msg.t }));

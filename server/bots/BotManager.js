@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import BotSession from './BotSession.js';
 import WallBot, { stripFormatting, parseTaxAmount, parseTaxDuration } from './WallBot.js';
 import {
@@ -334,6 +336,17 @@ export default class BotManager {
       const s = getSettings.get(userId);
       if (s && s.leaderboard_enabled) this.refreshLeaderboard(userId, { quiet: true }).catch(() => {});
     }
+  }
+
+  // ponytail: temporary. Dumps one raw `/f f` reply (with hover JSON) so the faction-watch
+  // parser is written against real bytes. Remove once parseFactionInfo exists.
+  async dumpFactionReply(userId, faction = 'silence') {
+    const session = this._leaderboardSession(userId, getSettings.get(userId));
+    if (!session) return this.emitToUser(userId, { type: 'error', message: 'Dump: no online bot.' });
+    const lines = await session.runCommandCaptureRich(`/f f ${faction}`, LEADERBOARD_CAPTURE_MS);
+    const file = path.join(path.dirname(process.env.DB_PATH || 'data/app.db'), 'fwatch-sample.json');
+    fs.writeFileSync(file, JSON.stringify(lines, null, 2));
+    this.emitToUser(userId, { type: 'error', message: `Dump: ${lines.length} lines written to ${file}` });
   }
 
   // ---- Wall bot ----

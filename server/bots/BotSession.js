@@ -108,6 +108,20 @@ export default class BotSession {
     return capture;
   }
 
+  // Like runCommandCapture, but keeps each line's chat JSON so hover text (e.g. /f f member
+  // tooltips) survives. `messagestr` flattens that away.
+  async runCommandCaptureRich(command, windowMs = 4000) {
+    if (!this.bot || this.status !== 'online') return [];
+    const bot = this.bot;
+    const lines = [];
+    const handler = (msg) => lines.push({ text: msg.toString(), json: msg.json });
+    bot.on('message', handler);
+    this.sendChat(command);
+    await new Promise((r) => setTimeout(r, windowMs));
+    try { bot.removeListener('message', handler); } catch { /* ignore */ }
+    return lines;
+  }
+
   dropAll() {
     if (!this.bot || this.status !== 'online') return;
     this._runInventory(async () => {
