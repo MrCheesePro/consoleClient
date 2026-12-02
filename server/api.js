@@ -12,6 +12,7 @@ import {
 } from './db/db.js';
 import { authenticateMicrosoft } from './auth/mcAuth.js';
 import { normalizePlayer, mojangName, parseMatchQuery, MINOR_RE, buildMatchProfile } from './bots/WallBot.js';
+import { factionPreview } from './bots/factionWatch.js';
 
 const BOOL_KEYS = new Set([
   'show_chat', 'auto_reconnect', 'sneak', 'anti_afk', 'offline_mode', 'spam_enabled',
@@ -19,14 +20,14 @@ const BOOL_KEYS = new Set([
   'wall_enabled', 'wall_require_verified', 'wall_to_minecraft', 'wall_to_discord',
   'raid_enabled', 'raid_to_discord', 'check_to_discord', 'grace_period',
   'ping_weewoo', 'ping_raid_outpost', 'reports_enabled', 'reports_verified_only',
-  'match_nsfw',
+  'match_nsfw', 'fwatch_enabled', 'ping_fwatch_claims',
 ]);
 const INT_KEYS = new Set([
-  'login_delay_ms', 'spam_delay_ms', 'wall_interval_ms', 'raid_delay_ms',
+  'login_delay_ms', 'spam_delay_ms', 'wall_interval_ms', 'raid_delay_ms', 'fwatch_interval_min',
 ]);
 
 // Floors that stop a typo from turning the bot into a chat flood (and getting the account muted).
-const MIN_VALUES = { wall_interval_ms: 30000, raid_delay_ms: 3000 };
+const MIN_VALUES = { wall_interval_ms: 30000, raid_delay_ms: 3000, fwatch_interval_min: 2 };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKUPS_DIR = process.env.WALL_BACKUPS_DIR
@@ -275,6 +276,12 @@ export function createApiRouter({ botManager, emitToUser }) {
   });
 
   // A sample "find me" card for the Matches view. Same parser and minor filter as the bot; never posts.
+  // Faction watch sample posts, built by the same factionEmbeds the poller posts with.
+  router.get('/fwatch/preview', (req, res) => {
+    const name = String(req.query.name || '').trim().slice(0, 32) || 'Silence';
+    res.json(factionPreview(name));
+  });
+
   router.get('/match/preview', (req, res) => {
     const query = parseMatchQuery(`find me ${String(req.query.q || '')}`);
     if (!query) return res.status(400).json({ error: 'Type what to look for, up to 60 characters.' });

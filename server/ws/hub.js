@@ -44,6 +44,7 @@ export default class Hub {
       // Things that otherwise only arrive on a change: the online counter and the rail feed.
       ws.send(JSON.stringify(this.botManager.onlineCount(userId)));
       ws.send(JSON.stringify({ type: 'activity', entries: this.botManager.activitySnapshot(userId) }));
+      ws.send(JSON.stringify(this.botManager.factionWatchSnapshot(userId)));
 
       ws.on('message', (raw) => this._onMessage(userId, ws, raw));
       ws.on('close', () => {
@@ -66,7 +67,7 @@ export default class Hub {
       case 'equipArmor': bm.equipArmor(userId, target); break;
       case 'useItem': bm.useItem(userId, target); break;
       case 'refreshLeaderboard': bm.refreshLeaderboard(userId); break;
-      case 'fwatchDump': bm.dumpFactionReply(userId, msg.faction).catch(() => {}); break;
+      case 'fwatchRefresh': bm.refreshFactionWatch(userId).catch(() => {}); break;
       // Echo for the client's own round-trip latency readout. Answers only the asking socket.
       case 'ping':
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'pong', t: msg.t }));

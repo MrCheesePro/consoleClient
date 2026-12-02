@@ -63,13 +63,14 @@ async function showApp() {
 // Both views live in the same document; only their visibility changes, so one WebSocket and
 // one copy of the render code serve both. The hash is the single source of truth for which
 // view is active — tabs set it, and the hashchange handler does the switching.
-const VIEWS = ['bots', 'wall', 'console', 'reports', 'matches', 'settings'];
+const VIEWS = ['bots', 'wall', 'console', 'reports', 'matches', 'factions', 'settings'];
 const VIEW_TITLES = {
   bots: 'Accounts',
   wall: 'Wall Bot',
   console: 'Console',
   reports: 'Reports',
   matches: 'Matches',
+  factions: 'Factions',
   settings: 'Settings',
 };
 const VIEW_SUBS = {
@@ -78,6 +79,7 @@ const VIEW_SUBS = {
   console: 'Multi-bot terminal and chat broadcast.',
   reports: 'Anonymous player reports and where they go.',
   matches: 'Fictional "find me" dating cards and where they go.',
+  factions: 'Who is online in the factions you watch, and their claims.',
   settings: 'Connection routing, login macros, and automation behavior.',
 };
 // Console and Settings want the full width; the status rail only belongs beside the other two.
@@ -229,6 +231,10 @@ function handleWs(msg) {
         accountOnline: !!msg.accountOnline,
       };
       renderWallBot();
+      break;
+    case 'factionWatch':
+      fwatch = { factions: msg.factions || [], log: msg.log || [] };
+      renderFactionWatch();
       break;
     case 'reportFiled':
       reports.unshift(msg.report);
@@ -459,7 +465,6 @@ $('use-btn').onclick = () => wsSend({ type: 'useItem', accountId: currentTarget(
 
 // ===== Leaderboard =====
 $('lb-refresh').onclick = () => wsSend({ type: 'refreshLeaderboard' });
-$('fwatch-dump').onclick = () => wsSend({ type: 'fwatchDump', faction: 'silence' }); // temporary
 
 // Populate a "which account does this job" dropdown from the accounts list.
 function fillAccountSelect(sel, value) {
@@ -541,6 +546,63 @@ function renderLeaderboard() {
 setInterval(() => {
   if (leaderboard.updatedAt) $('leaderboard-updated').textContent = `updated ${formatAgo(leaderboard.updatedAt)}`;
 }, 60 * 1000);
+
+// ===== Faction watch =====
+let fwatch = { factions: [], log: [] };
+$('fwatch-refresh').onclick = () => wsSend({ type: 'fwatchRefresh' });
+
+function formatSpan(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  const h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
+}
+
+function fwatchRow(cls, ...parts) {
+  const row = document.createElement('div');
+  row.className = `leaderboard-row ${cls}`;
+  for (const [className, text] of parts) {
+    const el = document.createElement('span');
+    el.className = className;
+    el.textContent = text;
+    row.append(el);
+  }
+  return row;
+}
+
+function renderFactionWatch() {
+  const list = $('fwatch-list');
+  list.innerHTML = '';
+  if (!fwatch.factions.length) {
+    const empty = fwatchRow('', ['leaderboard-empty', settings.fwatch_enabled
+      ? 'No reading yet. Connect the leaderboard account and Refresh.'
+      : 'Off. Turn it on and list factions above.']);
+    list.append(empty);
+  }
+  for (const f of fwatch.factions) {
+    const claims = f.claims == null ? '' : `${Number(f.claims).toLocaleString()}${f.maxClaims ? ` / ${Number(f.maxClaims).toLocaleString()}` : ''} claims`;
+    list.append(fwatchRow('', ['leaderboard-name', `${f.name} · ${f.online.length} online`], ['leaderboard-points', claims], ['label-sub', formatAgo(f.updatedAt)]));
+    for (const m of [...f.online].sort((a, b) => a.since - b.since)) {
+      const badge = m.client === true ? 'Cosmic' : m.client === false ? 'no client' : '';
+      const row = fwatchRow('', ['leaderboard-rank', '●'], ['leaderboard-name', m.name], ['leaderboard-points', `on ${formatSpan(Date.now() - m.since)}`]);
+      if (badge) {
+        const b = document.createElement('span');
+        b.className = `roster-badge${m.client ? ' ok' : ''}`;
+        b.textContent = badge;
+        row.append(b);
+      }
+      list.append(row);
+    }
+    for (const m of f.offline) {
+      list.append(fwatchRow('', ['leaderboard-rank', '○'], ['leaderboard-name', m.name], ['label-sub', m.since ? `off ${formatAgo(m.since)}` : 'offline']));
+    }
+  }
+  const log = $('fwatch-log');
+  log.innerHTML = '';
+  if (!fwatch.log.length) log.append(fwatchRow('', ['leaderboard-empty', 'Nothing yet. The first reading is quiet; changes show from the second.']));
+  for (const e of fwatch.log) {
+    log.append(fwatchRow('', ['label-sub', new Date(e.at).toLocaleString()], ['leaderboard-name', e.text]));
+  }
+}
 
 // ===== Wall bot =====
 $('wall-start').onclick = () => wsSend({ type: 'wallStart' });

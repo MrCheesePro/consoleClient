@@ -128,7 +128,12 @@ db.exec(`
     ping_raid_outpost     INTEGER NOT NULL DEFAULT 1,
     wall_board_sort       TEXT    NOT NULL DEFAULT 'total',
     tax_discord_webhook   TEXT    NOT NULL DEFAULT '',
-    tax_log_discord_webhook TEXT  NOT NULL DEFAULT ''
+    tax_log_discord_webhook TEXT  NOT NULL DEFAULT '',
+    fwatch_enabled        INTEGER NOT NULL DEFAULT 0,
+    fwatch_factions       TEXT    NOT NULL DEFAULT '',
+    fwatch_interval_min   INTEGER NOT NULL DEFAULT 5,
+    fwatch_discord_webhook TEXT   NOT NULL DEFAULT '',
+    ping_fwatch_claims    INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS leaderboard (
@@ -193,6 +198,30 @@ db.exec(`
     ts         INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS chat_log_user_ts ON chat_log(user_id, ts);
+
+  -- Faction watch (/f f polling). state = JSON from diffFaction: last claims + who is online
+  -- since when. faction is the lowercased key; name is how the server spells it.
+  CREATE TABLE IF NOT EXISTS faction_watch (
+    user_id    TEXT    NOT NULL,
+    faction    TEXT    NOT NULL,
+    name       TEXT    NOT NULL,
+    state      TEXT    NOT NULL,
+    online     TEXT    NOT NULL DEFAULT '[]',
+    offline    TEXT    NOT NULL DEFAULT '[]',
+    claims     INTEGER,
+    max_claims INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, faction)
+  );
+  CREATE TABLE IF NOT EXISTS faction_watch_log (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT    NOT NULL,
+    faction TEXT    NOT NULL,
+    kind    TEXT    NOT NULL,
+    text    TEXT    NOT NULL,
+    at      INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS faction_watch_log_user_at ON faction_watch_log(user_id, at);
 `);
 
 // The reporter's choice: anonymous hides the sender from Discord (the panel always sees it).
@@ -258,6 +287,11 @@ db.exec(`
   addColumn('reports_verified_only', `reports_verified_only INTEGER NOT NULL DEFAULT 1`);
   addColumn('tax_discord_webhook', `tax_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('tax_log_discord_webhook', `tax_log_discord_webhook TEXT NOT NULL DEFAULT ''`);
+  addColumn('fwatch_enabled', `fwatch_enabled INTEGER NOT NULL DEFAULT 0`);
+  addColumn('fwatch_factions', `fwatch_factions TEXT NOT NULL DEFAULT ''`);
+  addColumn('fwatch_interval_min', `fwatch_interval_min INTEGER NOT NULL DEFAULT 5`);
+  addColumn('fwatch_discord_webhook', `fwatch_discord_webhook TEXT NOT NULL DEFAULT ''`);
+  addColumn('ping_fwatch_claims', `ping_fwatch_claims INTEGER NOT NULL DEFAULT 0`);
   addColumn('raid_outpost_combined_message', `raid_outpost_combined_message TEXT NOT NULL DEFAULT '${RAID_OUTPOST_COMBINED_DEFAULT}'`);
 }
 
@@ -414,6 +448,7 @@ const SETTINGS_FIELDS = [
   'discord_ping_role', 'ping_weewoo', 'ping_raid_outpost', 'wall_board_sort',
   'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw',
   'tax_discord_webhook', 'tax_log_discord_webhook',
+  'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'ping_fwatch_claims',
 ];
 
 export function updateSettings(userId, patch) {
@@ -431,6 +466,22 @@ export const getLeaderboard = db.prepare(`SELECT * FROM leaderboard WHERE user_i
 export const upsertLeaderboard = db.prepare(`
   INSERT INTO leaderboard (user_id, updated_at, entries) VALUES (@user_id, @updated_at, @entries)
   ON CONFLICT(user_id) DO UPDATE SET updated_at = @updated_at, entries = @entries
+`);
+
+// ---- Faction watch ----
+export const getFactionWatch = db.prepare(`SELECT * FROM faction_watch WHERE user_id = ? AND faction = ?`);
+export const listFactionWatch = db.prepare(`SELECT * FROM faction_watch WHERE user_id = ? ORDER BY faction`);
+export const upsertFactionWatch = db.prepare(`
+  INSERT INTO faction_watch (user_id, faction, name, state, online, offline, claims, max_claims, updated_at)
+  VALUES (@user_id, @faction, @name, @state, @online, @offline, @claims, @max_claims, @updated_at)
+  ON CONFLICT(user_id, faction) DO UPDATE SET name = @name, state = @state, online = @online,
+    offline = @offline, claims = @claims, max_claims = @max_claims, updated_at = @updated_at
+`);
+export const insertFactionLog = db.prepare(`
+  INSERT INTO faction_watch_log (user_id, faction, kind, text, at) VALUES (@user_id, @faction, @kind, @text, @at)
+`);
+export const recentFactionLog = db.prepare(`
+  SELECT faction, kind, text, at FROM faction_watch_log WHERE user_id = ? ORDER BY at DESC, id DESC LIMIT 150
 `);
 
 // ---- Wall bot ----
@@ -625,6 +676,8 @@ export function searchChat(userId, q) {
   return chatSearch.all(userId, like).reverse();
 }
 const pruneChatStmt = db.prepare(`DELETE FROM chat_log WHERE ts < ?`);
+const pruneFactionLogStmt = db.prepare(`DELETE FROM faction_watch_log WHERE at < ?`);
 export function pruneChat() {
   pruneChatStmt.run(Date.now() - CHAT_KEEP_DAYS * 24 * 60 * 60 * 1000);
+  pruneFactionLogStmt.run(Date.now() - CHAT_KEEP_DAYS * 24 * 60 * 60 * 1000);
 }

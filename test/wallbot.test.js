@@ -1559,6 +1559,7 @@ test('only the designated leaderboard account ever runs the command', async () =
     for (const t of bm._lbAutoTimers.values()) clearTimeout(t);
     clearInterval(bm._leaderboardTimer);
     clearInterval(bm._telemetryTimer);
+    clearInterval(bm._fwatchTimer);
     bm.wallBot.stopAll();
     db.updateSettings(USER, { leaderboard_enabled: 0, leaderboard_account: '' });
   }
@@ -2150,4 +2151,93 @@ test('ingestBans: browser-sent pages post new bans, ask for lookups, then post t
     clearInterval(wb._tickTimer);
     db.updateSettings(USER, { ban_discord_webhook: '' });
   }
+});
+
+// ---- Faction watch (/f f) ----
+// Trimmed from a real `/f f silence` capture: verbatim structure and hover strings.
+const { parseFactionInfo, diffFaction, describeEvent, parseAgo } = await import('../server/bots/factionWatch.js');
+const FF_SAMPLE = [
+  { text: '___________________.[ Silence (#3) ].___________________', json: { extra: [{ text: '___________________.[ ' }, { text: 'Silence' }, { text: ' (#3)' }, { text: ' ].___________________' }], text: '' } },
+  { text: 'Description: 10m tax due 11/26 EOD', json: { text: 'Description: 10m tax due 11/26 EOD' } },
+  { text: 'Bounty Cooldown: 3h 7s', json: { extra: [{ hoverEvent: { action: 'show_text', value: '§bRequired Deaths: §d6\n§b1. §dNaature: §b3 hours 7 seconds' }, text: 'Bounty Cooldown: ' }], text: '' } },
+  { text: 'Online (3/5): ***NuffGeezy Nuffingg , *LaterHoe , *afk Kamop ', json: { color: 'aqua', text: 'Online (', extra: [
+    { text: '3' }, { text: '/' }, { text: '5' }, { text: '): ' },
+    { clickEvent: { action: 'run_command', value: '/seen Nuffingg' }, hoverEvent: { action: 'show_text', value: '§bUsername: §dNuffingg\n§bBalance: §d$139,819,876\n§bLogged in: §d1h 38m 48s ago\n§bDiscord Linked: §a§l✔\n§bVoice Chat: §a§l✔' }, extra: [{ bold: true, text: 'NuffGeezy' }, ' Nuffingg '], text: '***' },
+    { text: ', ' },
+    { hoverEvent: { action: 'show_text', value: '§bUsername: §dLaterHoe\n§bBalance: §d$380,622,782\n§bLogged in: §d1h 4m 50s ago\n§bDiscord Linked: §a§l✔\n§bVoice Chat: §a§l✔' }, text: '*LaterHoe ' },
+    { text: ', ' },
+    { hoverEvent: { action: 'show_text', value: '§bUsername: §dKamop\n§bBalance: §d$20,598,086\n§bLogged in: §d14h 43m 18s ago\n§bDiscord Linked: §a§l✔\n§bVoice Chat: §c§l✘§7 (Requires the Reborn Launcher)' }, extra: [' Kamop '], text: '*afk' },
+  ] } },
+  { text: '<Someone> Online (99/99): noise', json: { text: '<Someone> Online (99/99): noise' } },
+  { text: 'Offline (2/5): *Lawyer King_Cobra , *Johnnysaurus ', json: { text: 'Offline (', extra: [
+    { hoverEvent: { action: 'show_text', value: '§bUsername: §dKing_Cobra\n§bBalance: §d$3,844,489\n§bLogged out: §d2m 32s ago' }, extra: [' King_Cobra '], text: '*' },
+    { hoverEvent: { action: 'show_text', value: '§bUsername: §dJohnnysaurus\n§bBalance: §d$281,728,151\n§bLogged out: §d17h 31m 53s ago' }, text: '*Johnnysaurus ' },
+  ] } },
+  { text: 'Claims: 2043/3500 ', json: { extra: [{ text: 'Claims: ' }, { text: '2043/3500 ' }], text: '' } },
+];
+
+test('parseFactionInfo reads members, client and login times from the /f f hover data', () => {
+  const now = 10_000_000_000;
+  const f = parseFactionInfo(FF_SAMPLE, now);
+  assert.equal(f.name, 'Silence');
+  assert.deepEqual(f.online.map((m) => m.name), ['Nuffingg', 'LaterHoe', 'Kamop']);
+  assert.deepEqual(f.online.map((m) => m.client), [true, true, false]);
+  assert.equal(f.online[0].at, now - parseAgo('1h 38m 48s'));
+  assert.deepEqual(f.offline.map((m) => m.name), ['King_Cobra', 'Johnnysaurus']);
+  assert.equal(f.offline[0].at, now - (2 * 60 + 32) * 1000);
+  assert.equal(f.claims, 2043);
+  assert.equal(f.maxClaims, 3500);
+  assert.equal(parseFactionInfo([{ text: 'Unknown faction', json: {} }]), null);
+});
+
+test('diffFaction: first poll is silent, then joins, leaves, relogs and claim changes', () => {
+  const t0 = 10_000_000_000;
+  const first = diffFaction(null, parseFactionInfo(FF_SAMPLE, t0), t0);
+  assert.deepEqual(first.events, []);
+
+  // Five minutes later: same reply re-read (login times drift a few seconds) → nothing.
+  const t1 = t0 + 5 * 60 * 1000;
+  const same = parseFactionInfo(FF_SAMPLE, t1);
+  for (const m of same.online) m.at -= 5 * 60 * 1000 - 3000;
+  assert.deepEqual(diffFaction(first.state, same, t1).events, []);
+
+  // Kamop logs off (1 min ago), King_Cobra logs on, LaterHoe relogged, claims +12.
+  const cur = {
+    name: 'Silence', claims: 2055, maxClaims: 3500,
+    online: [
+      { name: 'Nuffingg', at: first.state.online.nuffingg.since, client: true },
+      { name: 'LaterHoe', at: t1 - 60_000, client: true },
+      { name: 'King_Cobra', at: t1 - 30_000, client: false },
+    ],
+    offline: [{ name: 'Kamop', at: t1 - 60_000, client: null }],
+  };
+  const { events } = diffFaction(first.state, cur, t1);
+  const lines = events.map((e) => describeEvent('Silence', e));
+  assert.ok(lines.includes('King_Cobra logged on (no Cosmic Client)'));
+  assert.ok(lines.includes('LaterHoe logged on (Cosmic Client)'));
+  assert.ok(lines.some((l) => /^LaterHoe logged off after 1h 8m/.test(l)), lines.join(' | '));
+  assert.ok(lines.some((l) => /^Kamop logged off after 14h 47m/.test(l)), lines.join(' | '));
+  assert.ok(lines.includes('Silence claimed 12 claims (2,043 → 2,055)'));
+  assert.equal(describeEvent('Silence', { kind: 'claims', from: 10, to: 9 }), 'Silence lost 1 claim (10 → 9)');
+});
+
+test('factionEmbeds: one activity embed per poll, a pinging embed per claim change', async () => {
+  const { factionEmbeds, factionPreview } = await import('../server/bots/factionWatch.js');
+  const info = { online: [{}, {}], offline: [{}], claims: 2055, maxClaims: 3500 };
+  const out = factionEmbeds('Silence', [
+    { kind: 'join', player: 'Kamop', client: true },
+    { kind: 'leave', player: 'King_Cobra', played: 134 * 60000 },
+    { kind: 'claims', from: 2043, to: 2055 },
+  ], info);
+  assert.deepEqual(out.map((o) => o.ping), [false, true]);
+  assert.deepEqual(out[0].embed.fields.map((f) => f.name), ['Logged on', 'Logged off']);
+  assert.match(out[0].embed.fields[1].value, /King_Cobra\*\* · on for 2h 14m/);
+  assert.equal(out[0].embed.footer.text, '2/3 online · 2,055/3,500 claims');
+  assert.equal(out[1].embed.title, 'Silence claimed 12 claims');
+  assert.equal(out[1].embed.fields[2].value, '+12');
+  assert.deepEqual(factionEmbeds('Silence', [], info), []);
+  // A mass logoff stays under Discord's 1024-char field cap.
+  const many = Array.from({ length: 80 }, (_, i) => ({ kind: 'leave', player: `Player_${i}_longname`, played: 60000 }));
+  assert.ok(factionEmbeds('X', many, info)[0].embed.fields[0].value.length <= 1024);
+  assert.equal(factionPreview('Silence').length, 3);
 });

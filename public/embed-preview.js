@@ -68,6 +68,10 @@ function destination(channel) {
     if (!on('reports_enabled')) return { text: 'not sent: reports are turned off', sent: false };
     return value('report_discord_webhook') ? { text: '→ reports webhook', sent: true } : { text: 'not sent: reports webhook is blank', sent: false };
   }
+  if (channel === 'fwatch') {
+    if (value('fwatch_discord_webhook')) return { text: '→ faction watch webhook', sent: true };
+    return value('wall_discord_webhook') ? { text: '→ wall webhook', sent: true } : { text: 'not sent: no webhook set', sent: false };
+  }
   const own = {
     check: on('check_to_discord') && value('check_discord_webhook') ? 'logs webhook' : null,
     raid: on('raid_to_discord') && value('raid_discord_webhook') ? 'weewoo webhook' : null,
@@ -160,6 +164,7 @@ function renderReport() {
 
 function render() {
   renderReport();
+  if (fwatchSamples) renderFactionWatch();
   const wallRoot = document.getElementById('wall-preview');
   const outpostRoot = document.getElementById('outpost-preview');
   const weewooRoot = document.getElementById('weewoo-preview');
@@ -253,6 +258,34 @@ const matchesView = document.getElementById('view-matches');
 if (matchesView) {
   new MutationObserver(() => { if (!matchesView.classList.contains('hidden')) renderMatch(); })
     .observe(matchesView, { attributes: true, attributeFilter: ['class'] });
+}
+
+// Faction watch posts come from the server's own factionEmbeds, so the layout can't drift from
+// what the poller sends. Named after the first watched faction.
+const hex = (c) => `#${Number(c).toString(16).padStart(6, '0')}`;
+let fwatchSamples = null;
+let fwatchFor = null;
+async function renderFactionWatch() {
+  const root = document.getElementById('fwatch-preview');
+  if (!root) return;
+  const name = value('fwatch_factions').split(/[\s,]+/)[0] || 'Silence';
+  if (fwatchFor !== name) {
+    fwatchFor = name;
+    const res = await fetch(`/api/fwatch/preview?name=${encodeURIComponent(name)}`).catch(() => null);
+    fwatchSamples = res?.ok ? await res.json().catch(() => null) : null;
+  }
+  if (!fwatchSamples) { root.replaceChildren(el('p', 'dp-when', 'Preview failed.')); return; }
+  const names = ['Logons and logoffs', 'Claims gained', 'Claims lost'];
+  root.replaceChildren(...fwatchSamples.map(({ embed: e, ping }, i) => embed({
+    name: names[i] || 'Post', channel: 'fwatch', color: hex(e.color),
+    ping: ping ? pingLine('ping_fwatch_claims') : null,
+    title: e.title, fields: e.fields, footer: e.footer?.text,
+  })));
+}
+const factionsView = document.getElementById('view-factions');
+if (factionsView) {
+  new MutationObserver(() => { if (!factionsView.classList.contains('hidden')) renderFactionWatch(); })
+    .observe(factionsView, { attributes: true, attributeFilter: ['class'] });
 }
 
 // Re-render as the form changes. app.js fills the inputs and sets each toggle's aria-pressed when

@@ -1,10 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import BotSession from './BotSession.js';
-import WallBot, { stripFormatting, parseTaxAmount, parseTaxDuration } from './WallBot.js';
+import WallBot, { stripFormatting, parseTaxAmount, parseTaxDuration, parseRoleId } from './WallBot.js';
+import { parseFactionInfo, diffFaction, describeEvent, factionEmbeds } from './factionWatch.js';
 import {
   getSettings, listAccounts, getAccountById, getLeaderboard, upsertLeaderboard,
   logChatLine, pruneChat,
+  getFactionWatch, listFactionWatch, upsertFactionWatch, insertFactionLog, recentFactionLog,
 } from '../db/db.js';
 
 const MAX_BOTS_PER_USER = Number(process.env.MAX_BOTS_PER_USER || 20);
@@ -14,6 +14,15 @@ const LEADERBOARD_CAPTURE_MS = 4000;            // window to collect the /f top 
 const LEADERBOARD_ONLINE_DELAY_MS = 30 * 1000;  // wait after a bot connects before auto-fetch
 const ACTIVITY_MAX = 12;                         // status-rail activity entries kept per user
 const TELEMETRY_INTERVAL_MS = 5000;             // how often live bot numbers are pushed
+const FWATCH_TICK_MS = 60 * 1000;                // how often the faction watch checks if it's due
+const FWATCH_GAP_MS = 3000;                      // pause between two /f f commands (spam mute)
+
+/** The panel's factions box: comma/space/newline separated, de-duplicated case-insensitively. */
+export function parseFactionList(text) {
+  const seen = new Map();
+  for (const f of String(text || '').split(/[\s,]+/)) if (f) seen.set(f.toLowerCase(), f);
+  return [...seen.values()];
+}
 
 /**
  * Parse a factions `/f top` chat reply into ranked entries. Lines look like:
@@ -104,6 +113,10 @@ export default class BotManager {
     this._leaderboardTimer = setInterval(() => this._hourlyLeaderboard(), LEADERBOARD_INTERVAL_MS);
     // Live per-bot numbers (ping, position, health, uptime) for anyone with sessions running.
     this._telemetryTimer = setInterval(() => this._broadcastTelemetry(), TELEMETRY_INTERVAL_MS);
+    // Faction watch: one ticker; each user's own interval decides whether a run is due.
+    this._fwatchLast = new Map();         // userId -> last run start
+    this._fwatchBusy = new Set();
+    this._fwatchTimer = setInterval(() => this._fwatchTick(), FWATCH_TICK_MS);
     this.wallBot = new WallBot({
       emitToUser: this.emitToUser,
       resolveSession: (userId) => this._wallSession(userId),
@@ -338,15 +351,87 @@ export default class BotManager {
     }
   }
 
-  // ponytail: temporary. Dumps one raw `/f f` reply (with hover JSON) so the faction-watch
-  // parser is written against real bytes. Remove once parseFactionInfo exists.
-  async dumpFactionReply(userId, faction = 'silence') {
-    const session = this._leaderboardSession(userId, getSettings.get(userId));
-    if (!session) return this.emitToUser(userId, { type: 'error', message: 'Dump: no online bot.' });
-    const lines = await session.runCommandCaptureRich(`/f f ${faction}`, LEADERBOARD_CAPTURE_MS);
-    const file = path.join(path.dirname(process.env.DB_PATH || 'data/app.db'), 'fwatch-sample.json');
-    fs.writeFileSync(file, JSON.stringify(lines, null, 2));
-    this.emitToUser(userId, { type: 'error', message: `Dump: ${lines.length} lines written to ${file}` });
+  // ---- Faction watch (/f f) ----
+
+  /** Panel snapshot: the watched factions (current list only) and the recent event log. */
+  factionWatchSnapshot(userId) {
+    const wanted = new Set(parseFactionList(getSettings.get(userId)?.fwatch_factions).map((f) => f.toLowerCase()));
+    const factions = listFactionWatch.all(userId).filter((r) => wanted.has(r.faction)).map((r) => ({
+      faction: r.faction, name: r.name, claims: r.claims, maxClaims: r.max_claims, updatedAt: r.updated_at,
+      online: JSON.parse(r.online), offline: JSON.parse(r.offline),
+    }));
+    return { type: 'factionWatch', factions, log: recentFactionLog.all(userId) };
+  }
+
+  _fwatchTick() {
+    const userIds = new Set([...this.sessions.keys()].map((k) => k.split(':')[0]));
+    for (const userId of userIds) {
+      const s = getSettings.get(userId);
+      if (!s?.fwatch_enabled) continue;
+      const every = (s.fwatch_interval_min || 5) * 60 * 1000;
+      if (Date.now() - (this._fwatchLast.get(userId) || 0) < every) continue;
+      this.refreshFactionWatch(userId, { quiet: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Run `/f f <name>` for every watched faction (one at a time, spaced out), diff each against
+   * the last poll, log the joins/leaves/claim changes and post them to Discord. Runs on the
+   * leaderboard account, the one account allowed to type commands on its own.
+   */
+  async refreshFactionWatch(userId, { quiet = false } = {}) {
+    const settings = getSettings.get(userId);
+    const factions = parseFactionList(settings?.fwatch_factions);
+    const fail = (message) => { if (!quiet) this.emitToUser(userId, { type: 'error', message: `Faction watch: ${message}` }); };
+    if (!factions.length) return fail('no factions listed.');
+    if (this._fwatchBusy.has(userId)) return;
+    const session = this._leaderboardSession(userId, settings);
+    if (!session) return fail(settings.leaderboard_account ? 'the leaderboard account is offline.' : 'no online bot to run /f f.');
+
+    this._fwatchBusy.add(userId);
+    this._fwatchLast.set(userId, Date.now());
+    try {
+      for (const [i, faction] of factions.entries()) {
+        if (i) await new Promise((r) => setTimeout(r, FWATCH_GAP_MS));
+        if (session.status !== 'online') break;
+        const lines = await session.runCommandCaptureRich(`/f f ${faction}`, LEADERBOARD_CAPTURE_MS);
+        const now = Date.now();
+        const info = parseFactionInfo(lines, now);
+        if (!info) {
+          // Always shown, even on automatic runs: a typo'd name would otherwise fail forever unseen.
+          this.emitToUser(userId, { type: 'error', message: `Faction watch: no /f f reply for "${faction}".` });
+          continue;
+        }
+        const key = faction.toLowerCase();
+        const row = getFactionWatch.get(userId, key);
+        const { state, events } = diffFaction(row ? JSON.parse(row.state) : null, info, now);
+        upsertFactionWatch.run({
+          user_id: userId, faction: key, name: info.name, state: JSON.stringify(state),
+          online: JSON.stringify(Object.values(state.online)),
+          offline: JSON.stringify(info.offline.map((m) => ({ name: m.name, since: m.at }))),
+          claims: info.claims, max_claims: info.maxClaims, updated_at: now,
+        });
+        for (const e of events) {
+          insertFactionLog.run({ user_id: userId, faction: key, kind: e.kind, text: e.kind === 'claims' ? describeEvent(info.name, e) : `${info.name}: ${describeEvent(info.name, e)}`, at: now });
+        }
+        this._postFactionEvents(userId, settings, info, events);
+      }
+    } catch (e) {
+      this.emitToUser(userId, { type: 'error', message: `Faction watch failed: ${e.message}` });
+    } finally {
+      this._fwatchBusy.delete(userId);
+      this.emitToUser(userId, this.factionWatchSnapshot(userId));
+    }
+  }
+
+  // Webhook: the faction watch one, else the wall webhook, so an alert never goes nowhere.
+  _postFactionEvents(userId, settings, info, events) {
+    const webhook = settings.fwatch_discord_webhook || settings.wall_discord_webhook;
+    if (!webhook || !events.length) return;
+    const role = settings.ping_fwatch_claims ? parseRoleId(settings.discord_ping_role) : null;
+    for (const { embed, ping } of factionEmbeds(info.name, events, info)) {
+      this.wallBot._postDiscord(userId, webhook, '', embed, ping ? role : null);
+    }
   }
 
   // ---- Wall bot ----

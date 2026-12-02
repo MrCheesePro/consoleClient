@@ -6,7 +6,7 @@ Guidance for working in this repo. Keep it current when structure or conventions
 
 A single-page web control panel for running Minecraft AFK bots via
 [mineflayer](https://github.com/PrismarineJS/mineflayer). Node/Express backend + a
-vanilla-JS SPA. UI views: **Accounts · Wall Bot · Console · Reports · Matches · Settings**. State lives in a
+vanilla-JS SPA. UI views: **Accounts · Wall Bot · Console · Reports · Matches · Factions · Settings**. State lives in a
 local SQLite file; bot chat/status stream to the browser over one WebSocket.
 
 ## Commands
@@ -246,6 +246,17 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   only `''` players, and at due posts the overdue list and clears the tax. Announcements (embeds, user
   pings) → `tax_discord_webhook`, else wall webhook. The #tax log (claimed/accepted/denied) is a plain
   code-block `content` post, never an embed → `tax_log_discord_webhook`, else tax, else wall.
+- **Faction watch** (`server/bots/factionWatch.js`, Factions view): every `fwatch_interval_min`
+  (min 2) the **leaderboard account** runs `/f f <name>` for each faction in `fwatch_factions`, 3s
+  apart, via `runCommandCaptureRich` (keeps chat JSON; `messagestr` drops hovers). Members come
+  from each name's **hover**, not the visible text: `Username:`, `Logged in/out: … ago`, and
+  `Voice Chat: ✔` = Cosmic Client (voice needs the Reborn launcher). `diffFaction` keys online
+  players by hover login time: gone = left (playtime from the logout hover), new = joined, login
+  time moved >2 min = relog. First poll seeds silently. Events go to `faction_watch_log`, the panel
+  (`factionWatch` WS, replayed on connect) and `fwatch_discord_webhook` (else wall webhook). Every
+  post is an embed from `factionEmbeds`: one activity embed per faction per poll, plus one claims
+  embed per change that pings `discord_ping_role` when `ping_fwatch_claims` is on. The panel's
+  Discord preview fetches `GET /api/fwatch/preview` (same builder), so keep layout changes there. Test fixture in `test/wallbot.test.js` is trimmed from a real reply.
 - `BotSession#_redact` strips the verify password out of console lines before they reach the
   panel. The `onChat` observer still gets the raw line, because `WallBot` has to compare against
   it — keep that asymmetry if you touch the `messagestr` handler.

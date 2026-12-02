@@ -42,7 +42,8 @@
         <button class="tab" data-view="console" aria-selected="false"><span class="num" aria-hidden="true">三</span><span>Console</span></button>
         <button class="tab" data-view="reports" aria-selected="false"><span class="num" aria-hidden="true">四</span><span>Reports</span></button>
         <button class="tab" data-view="matches" aria-selected="false"><span class="num" aria-hidden="true">五</span><span>Matches</span></button>
-        <button class="tab" data-view="settings" aria-selected="false"><span class="num" aria-hidden="true">六</span><span>Settings</span></button>
+        <button class="tab" data-view="factions" aria-selected="false"><span class="num" aria-hidden="true">六</span><span>Factions</span></button>
+        <button class="tab" data-view="settings" aria-selected="false"><span class="num" aria-hidden="true">七</span><span>Settings</span></button>
       </nav>
       <div class="topbar-end">
         <div class="conn">
@@ -177,7 +178,6 @@
                 <h4>Top factions</h4>
                 <p>The server's leaderboard, refreshed hourly when it's on.</p>
                 <button id="lb-refresh" class="link-btn">Refresh now</button>
-                <button id="fwatch-dump" class="link-btn">Dump /f f silence</button>
               </div>
               <div class="ledger-fields">
                 <div id="leaderboard-list" class="data-list"></div>
@@ -872,6 +872,50 @@
                 <div id="match-preview" class="discord-preview span-full" aria-label="Discord match preview" aria-live="polite"></div>
               </div>
               </details>
+            </div>
+          </div>
+        </div>
+
+        <!-- ============ Factions ============ -->
+        <div id="view-factions" class="view hidden">
+          <div class="ledger">
+            <div class="ledger-row">
+              <div class="ledger-meta">
+                <h4>Watch</h4>
+                <p>Runs <code>/f f &lt;faction&gt;</code> on the leaderboard account every few minutes. Logs who logs on and off (with Cosmic Client and playtime from the hover) and any change in claims.</p>
+                <button id="fwatch-refresh" class="link-btn">Refresh now</button>
+              </div>
+              <div class="ledger-fields form-grid">
+                <label class="toggle-row span-full"><button class="toggle" data-setting="fwatch_enabled" aria-pressed="false"></button><span>Faction watch</span></label>
+                <div class="field span-full">
+                  <label class="field-label">Factions <span class="label-sub">comma or one per line</span></label>
+                  <textarea class="text-input" rows="2" spellcheck="false" placeholder="Silence, TurtleGang" data-setting="fwatch_factions"></textarea>
+                </div>
+                <div class="field">
+                  <label class="field-label">Every (minutes) <span class="label-sub">min 2</span></label>
+                  <input class="text-input" type="number" min="2" placeholder="5" data-setting="fwatch_interval_min" />
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Faction watch webhook <span class="label-sub">blank = wall webhook</span></label>
+                  <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="fwatch_discord_webhook" />
+                </div>
+                <label class="toggle-row span-full"><button class="toggle" data-setting="ping_fwatch_claims" aria-pressed="false"></button><span>Ping on claim changes <span class="label-sub">uses the Discord ping role from the Wall Bot view</span></span></label>
+              </div>
+            </div>
+            <div class="ledger-row wide-ledger">
+              <div class="ledger-meta"><h4>On Discord</h4><p>What each post looks like, with sample players. Logons and logoffs share one post per faction per check; every claim change gets its own.</p></div>
+              <details class="howto preview-drop">
+              <summary>Discord preview</summary>
+              <div id="fwatch-preview" class="discord-preview" aria-label="Discord faction watch preview"></div>
+              </details>
+            </div>
+            <div class="ledger-row wide-ledger">
+              <div class="ledger-meta"><h4>Factions</h4><p>Latest reading per faction.</p></div>
+              <div class="ledger-fields"><div id="fwatch-list" class="data-list"></div></div>
+            </div>
+            <div class="ledger-row wide-ledger">
+              <div class="ledger-meta"><h4>Log</h4><p>Joins, leaves and claim changes, newest first.</p></div>
+              <div class="ledger-fields"><div id="fwatch-log" class="data-list"></div></div>
             </div>
           </div>
         </div>
