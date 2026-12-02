@@ -133,6 +133,7 @@ db.exec(`
     fwatch_factions       TEXT    NOT NULL DEFAULT '',
     fwatch_interval_min   INTEGER NOT NULL DEFAULT 5,
     fwatch_discord_webhook TEXT   NOT NULL DEFAULT '',
+    fwatch_claims_discord_webhook TEXT NOT NULL DEFAULT '',
     ping_fwatch_claims    INTEGER NOT NULL DEFAULT 0
   );
 
@@ -291,6 +292,7 @@ db.exec(`
   addColumn('fwatch_factions', `fwatch_factions TEXT NOT NULL DEFAULT ''`);
   addColumn('fwatch_interval_min', `fwatch_interval_min INTEGER NOT NULL DEFAULT 5`);
   addColumn('fwatch_discord_webhook', `fwatch_discord_webhook TEXT NOT NULL DEFAULT ''`);
+  addColumn('fwatch_claims_discord_webhook', `fwatch_claims_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('ping_fwatch_claims', `ping_fwatch_claims INTEGER NOT NULL DEFAULT 0`);
   addColumn('raid_outpost_combined_message', `raid_outpost_combined_message TEXT NOT NULL DEFAULT '${RAID_OUTPOST_COMBINED_DEFAULT}'`);
 }
@@ -448,7 +450,7 @@ const SETTINGS_FIELDS = [
   'discord_ping_role', 'ping_weewoo', 'ping_raid_outpost', 'wall_board_sort',
   'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw',
   'tax_discord_webhook', 'tax_log_discord_webhook',
-  'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'ping_fwatch_claims',
+  'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'fwatch_claims_discord_webhook', 'ping_fwatch_claims',
 ];
 
 export function updateSettings(userId, patch) {

@@ -434,11 +434,15 @@ export default class BotManager {
    */
   async _postFactionEvents(userId, settings, info, events, recent, msgId, now) {
     const webhook = settings.fwatch_discord_webhook || settings.wall_discord_webhook;
-    if (!webhook) return msgId;
+    // Claim changes have their own webhook, else they go wherever the live list goes.
+    const claimsHook = settings.fwatch_claims_discord_webhook || webhook;
     const role = settings.ping_fwatch_claims ? parseRoleId(settings.discord_ping_role) : null;
-    for (const { embed, ping } of factionEmbeds(info.name, events, info)) {
-      this.wallBot._postDiscord(userId, webhook, '', embed, ping ? role : null);
+    if (claimsHook) {
+      for (const { embed, ping } of factionEmbeds(info.name, events, info)) {
+        this.wallBot._postDiscord(userId, claimsHook, '', embed, ping ? role : null);
+      }
     }
+    if (!webhook) return msgId;
     const body = JSON.stringify({ embeds: [factionListEmbed(info.name, info, recent, now)], allowed_mentions: { parse: [] } });
     try {
       if (msgId) {

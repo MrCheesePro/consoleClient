@@ -896,14 +896,18 @@
                   <input class="text-input" type="number" min="2" placeholder="5" data-setting="fwatch_interval_min" />
                 </div>
                 <div class="field span-full">
-                  <label class="field-label">Faction watch webhook <span class="label-sub">blank = wall webhook</span></label>
+                  <label class="field-label">Faction watch webhook <span class="label-sub">live faction list · blank = wall webhook</span></label>
                   <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="fwatch_discord_webhook" />
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Claim log webhook <span class="label-sub">claim changes · blank = faction watch webhook</span></label>
+                  <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="fwatch_claims_discord_webhook" />
                 </div>
                 <label class="toggle-row span-full"><button class="toggle" data-setting="ping_fwatch_claims" aria-pressed="false"></button><span>Ping on claim changes <span class="label-sub">uses the Discord ping role from the Wall Bot view</span></span></label>
               </div>
             </div>
             <div class="ledger-row wide-ledger">
-              <div class="ledger-meta"><h4>On Discord</h4><p>What each post looks like, with sample players. Logons and logoffs share one post per faction per check; every claim change gets its own.</p></div>
+              <div class="ledger-meta"><h4>On Discord</h4><p>What each post looks like, with sample players. One live list per faction, edited every check; every claim change gets its own post.</p></div>
               <details class="howto preview-drop">
               <summary>Discord preview</summary>
               <div id="fwatch-preview" class="discord-preview" aria-label="Discord faction watch preview"></div>

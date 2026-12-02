@@ -257,7 +257,8 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   faction has **one live message** (`factionListEmbed`: online + time + client, offline, last 10
   logons/logoffs) posted with `?wait=true` and PATCHed every poll; its id is `state.msg` in
   `faction_watch.state` (404 on edit = repost; other errors keep the id). Claim changes are
-  separate posts from `factionEmbeds`, one per change, that pings `discord_ping_role` when `ping_fwatch_claims` is on. The panel's
+  separate posts from `factionEmbeds`, one per change, to `fwatch_claims_discord_webhook` (else
+  the faction watch one, else wall), that pings `discord_ping_role` when `ping_fwatch_claims` is on. The panel's
   Discord preview fetches `GET /api/fwatch/preview` (same builder), so keep layout changes there. Test fixture in `test/wallbot.test.js` is trimmed from a real reply.
 - `BotSession#_redact` strips the verify password out of console lines before they reach the
   panel. The `onChat` observer still gets the raw line, because `WallBot` has to compare against

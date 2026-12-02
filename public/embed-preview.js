@@ -68,7 +68,8 @@ function destination(channel) {
     if (!on('reports_enabled')) return { text: 'not sent: reports are turned off', sent: false };
     return value('report_discord_webhook') ? { text: '→ reports webhook', sent: true } : { text: 'not sent: reports webhook is blank', sent: false };
   }
-  if (channel === 'fwatch') {
+  if (channel === 'fwatch_claims' && value('fwatch_claims_discord_webhook')) return { text: '→ claim log webhook', sent: true };
+  if (channel === 'fwatch' || channel === 'fwatch_claims') {
     if (value('fwatch_discord_webhook')) return { text: '→ faction watch webhook', sent: true };
     return value('wall_discord_webhook') ? { text: '→ wall webhook', sent: true } : { text: 'not sent: no webhook set', sent: false };
   }
@@ -277,7 +278,7 @@ async function renderFactionWatch() {
   if (!fwatchSamples) { root.replaceChildren(el('p', 'dp-when', 'Preview failed.')); return; }
   const names = ['Live faction list (edited every poll)', 'Claims gained', 'Claims lost'];
   root.replaceChildren(...fwatchSamples.map(({ embed: e, ping }, i) => embed({
-    name: names[i] || 'Post', channel: 'fwatch', color: hex(e.color),
+    name: names[i] || 'Post', channel: ping ? 'fwatch_claims' : 'fwatch', color: hex(e.color),
     ping: ping ? pingLine('ping_fwatch_claims') : null,
     title: e.title, fields: e.fields, footer: e.footer?.text,
   })));
