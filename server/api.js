@@ -282,6 +282,19 @@ export function createApiRouter({ botManager, emitToUser }) {
     res.json({ query, ...buildMatchProfile(query, Math.random, req.query.nsfw === '1') });
   });
 
+  // The ban-feed userscript, already filled in for this panel, so any logged-in browser can install it.
+  // Behind requireAuth because it carries BAN_INGEST_TOKEN.
+  router.get('/bans/cosmic-bans.user.js', (req, res) => {
+    const token = process.env.BAN_INGEST_TOKEN;
+    if (!token) return res.status(404).type('text/plain').send('BAN_INGEST_TOKEN is not set on the server.');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'cosmic-bans.user.js'), 'utf8')
+      .replace("const PANEL = 'http://localhost:3000';", `const PANEL = '${req.protocol}://${req.get('host')}';`)
+      .replace("const TOKEN = '';", `const TOKEN = '${token}';`)
+      .replace(/^\/\/ @connect\s+(127\.0\.0\.1|\*)\n/gm, '')
+      .replace(/^\/\/ @connect\s+localhost$/m, `// @connect      ${req.hostname}`);
+    res.set('Cache-Control', 'no-store').type('text/javascript').send(src);
+  });
+
   router.get('/reports', (req, res) => {
     res.json(listReports.all(req.session.userId));
   });

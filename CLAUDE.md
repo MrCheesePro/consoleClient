@@ -216,7 +216,9 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   `navigator.locks`, every 5 min) POSTs the page to `POST /ingest/bans` (in `index.js`, outside
   `requireAuth`, Bearer token, 5mb body) → `WallBot#ingestBans`, which runs `_syncBans` on the given HTML.
   The reply's `lookup` lists players whose lookup page the sync still needs; the script fetches those and
-  posts again with `lookups` (lowercased name → HTML). The Shiva line can't trigger a fetch in this mode. Settings + static ban/unban previews live in the Wall Bot view's **Ban Panel** section (`data-section-panel="bans"`). Never returns early from `handleChat`. Duration shows `Permanent`, or the length plus
+  posts again with `lookups` (lowercased name → HTML). `GET /api/bans/cosmic-bans.user.js` (panel login)
+  serves the script with `PANEL`, `TOKEN` and `@connect` filled in, so a new browser installs it from
+  the panel; never commit a filled-in copy. The Shiva line can't trigger a fetch in this mode. Settings + static ban/unban previews live in the Wall Bot view's **Ban Panel** section (`data-section-panel="bans"`). Never returns early from `handleChat`. Duration shows `Permanent`, or the length plus
   a `<t:…:R>` countdown to the site's expiry time.
 - **Find me**: a whisper matching `MATCH_RE` (`find me a goth mommy`) posts a fictional profile card to
   `match_discord_webhook` (blank = off, no fallback). **Verified only, always** (ignores
