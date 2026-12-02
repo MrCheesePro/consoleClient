@@ -1770,8 +1770,10 @@ export default class WallBot {
       const { fresh, vanished, ledger } = diffBans(prior, page, now);
       const unbanned = [];
       for (const b of vanished.slice(0, BAN_LOOKUPS_PER_SYNC)) {
-        let status = null;
-        try { status = banStatus(await fetchBans(BAN_LOOKUP_URL(b.player)), b); } catch { /* retry next sync */ }
+        let status;
+        // Only a page we actually read counts as checked. Stamping a failed one too sent the browser's
+        // lookups to waste: its follow-up pass picked the next 10 instead of the 10 it had asked for.
+        try { status = banStatus(await fetchBans(BAN_LOOKUP_URL(b.player)), b); } catch { continue; /* retry next sync */ }
         b.checkedAt = now;
         if (status === 'unbanned') unbanned.push(b);
         if (status === 'unbanned' || status === 'expired') ledger.splice(ledger.indexOf(b), 1);

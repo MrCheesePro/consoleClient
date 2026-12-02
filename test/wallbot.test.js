@@ -2153,6 +2153,42 @@ test('ingestBans: browser-sent pages post new bans, ask for lookups, then post t
   }
 });
 
+test('ingestBans: with more than 10 bans off the page, the lookups the browser sends are the ones used', async () => {
+  // Regression: the first pass stamped checkedAt on the 10 it couldn't read yet, so the second pass
+  // picked the *next* 10 and threw the sent pages away. No unban ever posted once the queue passed 10.
+  const { wb } = harness({ ban_discord_webhook: 'https://discord.test/bans' });
+  const posts = [];
+  wb._postDiscord = (userId, webhook, text, embed) => posts.push(embed);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('', { status: 404 });
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString().replace('.000Z', '+00:00');
+  const row = (at, player, expires) => `<tr><td><span data-utc="${iso(at)}">x</span></td><td><a>${player}</a></td>`
+    + `<td><a>2.1.a</a> Cheating (Shiva)</td><td>30 days</td><td>${expires}</td></tr>`;
+  const bans = Array.from({ length: 15 }, (_, i) => ({
+    at: Math.floor((now - (i + 2) * 3600e3) / 1000) * 1000, player: `Player${i}`, rules: ['2.1.a'],
+    reason: 'Cheating (Shiva)', duration: '30 days', expiresAt: now + 20 * 24 * 3600e3,
+  }));
+  db.setPostedBans.run(USER, JSON.stringify(bans));
+  try {
+    const page = `<tbody>${row(Math.floor((now - 60e3) / 1000) * 1000, 'someoneelse', 'x')}</tbody>`;
+    const want = await wb.ingestBans(USER, page);
+    assert.equal(want.length, 10);
+    const lookups = {};
+    for (const p of want) {
+      const b = bans.find((x) => x.player === p);
+      lookups[p.toLowerCase()] = `<tbody>${row(b.at, p, p === want[9] ? 'Unbanned 1 hour ago' : '<span data-utc="2027-01-01T00:00:00+00:00">x</span>')}</tbody>`;
+    }
+    posts.length = 0;
+    await wb.ingestBans(USER, page, lookups);
+    assert.deepEqual(posts.map((e) => e.author.name), [`${want[9]} was unbanned`]);
+  } finally {
+    globalThis.fetch = realFetch;
+    clearInterval(wb._tickTimer);
+    db.updateSettings(USER, { ban_discord_webhook: '' });
+  }
+});
+
 // ---- Faction watch (/f f) ----
 // Trimmed from a real `/f f silence` capture: verbatim structure and hover strings.
 const { parseFactionInfo, diffFaction, describeEvent, parseAgo } = await import('../server/bots/factionWatch.js');
