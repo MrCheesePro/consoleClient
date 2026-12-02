@@ -207,7 +207,16 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   `Unbanned` posts an unban (green), `Expired` drops it, still active stays tracked. Bans past their
   end or older than 90 days leave the ledger silently. Never post an unban from the bans page alone. `posted_bans = ''` means never synced: the backlog is recorded quietly
   and only the last 10 min post. One embed per event to `ban_discord_webhook`. Blank webhook = off,
-  no fallback. Settings + static ban/unban previews live in the Wall Bot view's **Ban Panel** section (`data-section-panel="bans"`). Never returns early from `handleChat`. Duration shows `Permanent`, or the length plus
+  no fallback. Every page read goes through `fetchBanPage`, which sends `COSMIC_BANS_COOKIE` (browser
+  session incl. `cf_clearance`) and `COSMIC_BANS_USER_AGENT`, keeps `CSRF-TOKEN` current from `Set-Cookie`,
+  and throws `code: 'challenge'` on Cloudflare (logged once per streak). Never add challenge solving or
+  evasion, and never call `POST /punishments/reveal` automatically (the server logs reveals). Cloudflare
+  rejects the server even with good cookies, so with `BAN_INGEST_TOKEN` set the server stops polling and
+  the operator's Chrome feeds it instead: `scripts/cosmic-bans.user.js` (Tampermonkey, one tab via
+  `navigator.locks`, every 5 min) POSTs the page to `POST /ingest/bans` (in `index.js`, outside
+  `requireAuth`, Bearer token, 5mb body) → `WallBot#ingestBans`, which runs `_syncBans` on the given HTML.
+  The reply's `lookup` lists players whose lookup page the sync still needs; the script fetches those and
+  posts again with `lookups` (lowercased name → HTML). The Shiva line can't trigger a fetch in this mode. Settings + static ban/unban previews live in the Wall Bot view's **Ban Panel** section (`data-section-panel="bans"`). Never returns early from `handleChat`. Duration shows `Permanent`, or the length plus
   a `<t:…:R>` countdown to the site's expiry time.
 - **Find me**: a whisper matching `MATCH_RE` (`find me a goth mommy`) posts a fictional profile card to
   `match_discord_webhook` (blank = off, no fallback). **Verified only, always** (ignores
@@ -254,7 +263,8 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
 boot; set a stable value in prod) · `DB_PATH` (`data/app.db`) · `TOKENS_DIR`
 (`data/tokens`) · `WALL_BACKUPS_DIR` (`data/wall-backups`) · `MAX_BOTS_PER_USER` (20) ·
 `NODE_ENV` (`production` enables secure cookies) · `PUBLIC_URL` (base for report links; blank
-disables `report`).
+disables `report`) · `COSMIC_BANS_COOKIE` / `COSMIC_BANS_USER_AGENT` (server-side bans fetch) ·
+`BAN_INGEST_TOKEN` (browser-fed ban feed; set = server polling off).
 
 ## Gotchas
 

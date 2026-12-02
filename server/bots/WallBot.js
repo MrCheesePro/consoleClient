@@ -770,6 +770,44 @@ export function parseBans(html) {
   }).filter((b) => b && b.at && /^\w{1,16}$/.test(b.player));
 }
 
+// Cloudflare guards the site. A request passes only with a real browser session's cookies
+// (cf_clearance included) and that browser's exact User-Agent, both from .env. We never solve or
+// dodge the challenge: when it shows, the operator copies fresh cookies from the browser.
+let banCookie = null; // read from env on first use; CSRF-TOKEN is kept current from Set-Cookie
+
+/**
+ * GET a cosmicreborn.com punishments page. Throws an Error with `code`: 'challenge' (Cloudflare
+ * wants a fresh cf_clearance) or 'http' (any other non-200). Only ever GETs; /punishments/reveal
+ * is logged by the server, so nothing here calls it.
+ */
+export async function fetchBanPage(url) {
+  banCookie ??= process.env.COSMIC_BANS_COOKIE || '';
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': process.env.COSMIC_BANS_USER_AGENT || 'Mozilla/5.0 (ban feed)',
+      // The site 404s Node fetch's default `Accept-Language: *`; a real locale gets the page.
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...(banCookie && { Cookie: banCookie }),
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  for (const c of res.headers.getSetCookie?.() || []) {
+    const pair = c.split(';')[0].trim();
+    if (!pair.startsWith('CSRF-TOKEN=')) continue;
+    banCookie = /(^|;\s*)CSRF-TOKEN=[^;]*/.test(banCookie)
+      ? banCookie.replace(/(^|;\s*)CSRF-TOKEN=[^;]*/, `$1${pair}`)
+      : [banCookie, pair].filter(Boolean).join('; ');
+  }
+  const html = await res.text();
+  if (res.headers.get('cf-mitigated') === 'challenge' || /<title>\s*Just a moment/i.test(html)) {
+    throw Object.assign(new Error('Cloudflare challenge: COSMIC_BANS_COOKIE (cf_clearance) expired, or '
+      + 'COSMIC_BANS_USER_AGENT / IP differs from the browser it came from. Copy fresh cookies into .env and restart.'),
+    { code: 'challenge' });
+  }
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { code: 'http' });
+  return html;
+}
+
 /** Drop legacy section-sign color codes so they can't break the chat pattern. */
 export function stripFormatting(text) {
   return String(text ?? '').replace(/§./g, '');
@@ -1685,7 +1723,7 @@ export default class WallBot {
   // ---- ban feed ----
 
   _handleShiva(userId, settings, line) {
-    if (!settings.ban_discord_webhook || !SHIVA_RE.test(line)) return;
+    if (process.env.BAN_INGEST_TOKEN || !settings.ban_discord_webhook || !SHIVA_RE.test(line)) return;
     const state = this._stateFor(userId);
     if (state.banTimer) return; // a fetch is already queued; it will pick this ban up too
     const attempt = (i) => {
@@ -1704,28 +1742,27 @@ export default class WallBot {
    * still active stays tracked. Returns how many new bans were posted. The first sync ever only posts
    * the last BAN_LOOKBACK_MS and records the rest quietly, so it doesn't dump the backlog.
    */
-  async _syncBans(userId) {
+  async _syncBans(userId, getPage = fetchBanPage) {
     const webhook = getSettings.get(userId)?.ban_discord_webhook;
     const state = this._stateFor(userId);
     if (!webhook || state.banBusy) return 0;
     state.banBusy = true;
-    const fetchBans = async (url) => {
-      const res = await fetch(url, {
-        // The site 404s Node fetch's default `Accept-Language: *`; a real locale gets the page.
-        headers: { 'User-Agent': 'Mozilla/5.0 (ban feed)', 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(10000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return parseBans(await res.text());
-    };
+    const fetchBans = async (url) => parseBans(await getPage(url));
     try {
       let page;
       try {
         page = await fetchBans(BANS_URL);
       } catch (e) {
-        this._error(userId, `Bans page fetch failed: ${e.message}`);
+        // A challenge won't clear on its own, so say it once per streak, not every poll.
+        if (e.code !== 'challenge' || !state.banChallenged) this._error(userId, `Bans page fetch failed: ${e.message}`);
+        state.banChallenged = e.code === 'challenge';
         return 0;
       }
-      if (!page.length) return 0; // a broken page must not read as every ban vanishing
+      state.banChallenged = false;
+      if (!page.length) { // a broken page must not read as every ban vanishing
+        this._error(userId, 'Bans page had no ban rows (layout changed?)');
+        return 0;
+      }
       const raw = getWallState.get(userId)?.posted_bans || '';
       const now = Date.now();
       // Never synced: pretend everything older than the lookback was already posted.
@@ -1753,6 +1790,24 @@ export default class WallBot {
     } finally {
       state.banBusy = false;
     }
+  }
+
+  /**
+   * Bans pages read by the operator's own browser (scripts/cosmic-bans.user.js), for when Cloudflare
+   * won't serve the server. `lookups` maps lowercased player -> lookup page HTML. Returns the players
+   * whose lookup page this sync wanted but wasn't given; the script fetches those and sends them back.
+   */
+  async ingestBans(userId, bans, lookups = {}) {
+    const want = [];
+    await this._syncBans(userId, async (url) => {
+      if (url === BANS_URL) return bans;
+      const player = new URL(url).searchParams.get('search');
+      const html = lookups[player.toLowerCase()];
+      if (typeof html === 'string') return html;
+      want.push(player);
+      throw new Error('lookup not sent yet');
+    });
+    return want;
   }
 
   // Ownership changes go to Discord only (Raid Outpost webhook, falling back to wall) — the server
@@ -1946,7 +2001,8 @@ export default class WallBot {
   _tick() {
     for (const [userId, state] of this.users) {
       this._taxTick(userId);
-      if (Date.now() - state.lastBanPollAt >= BAN_POLL_MS && !state.banTimer) {
+      // With BAN_INGEST_TOKEN set, the operator's browser sends the pages (ingestBans) instead.
+      if (!process.env.BAN_INGEST_TOKEN && Date.now() - state.lastBanPollAt >= BAN_POLL_MS && !state.banTimer) {
         state.lastBanPollAt = Date.now();
         this._syncBans(userId);
       }

@@ -1861,6 +1861,33 @@ znapsoftly												</a>
   assert.ok(!SHIVA_RE.test('[Bob -> me] did shiva ban someone?'));
 });
 
+test('fetchBanPage: sends env cookie + UA, keeps CSRF-TOKEN fresh, reports Cloudflare challenges', async () => {
+  const { fetchBanPage } = await import('../server/bots/WallBot.js');
+  process.env.COSMIC_BANS_COOKIE = 'PHPSESSID=abc; CSRF-TOKEN=old; cf_clearance=cf';
+  process.env.COSMIC_BANS_USER_AGENT = 'TestBrowser/1.0';
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  let reply;
+  globalThis.fetch = async (url, opts) => { sent.push(opts.headers); return reply(); };
+  try {
+    reply = () => new Response('<tbody></tbody>', { status: 200, headers: [['set-cookie', 'CSRF-TOKEN=new; Path=/; Secure']] });
+    assert.equal(await fetchBanPage('https://x/bans'), '<tbody></tbody>');
+    assert.equal(sent[0].Cookie, 'PHPSESSID=abc; CSRF-TOKEN=old; cf_clearance=cf');
+    assert.equal(sent[0]['User-Agent'], 'TestBrowser/1.0');
+    await fetchBanPage('https://x/bans');
+    assert.equal(sent[1].Cookie, 'PHPSESSID=abc; CSRF-TOKEN=new; cf_clearance=cf');
+
+    reply = () => new Response('<title>Just a moment...</title>', { status: 403, headers: { 'cf-mitigated': 'challenge' } });
+    await assert.rejects(fetchBanPage('https://x/bans'), (e) => e.code === 'challenge' && /cf_clearance/.test(e.message));
+    reply = () => new Response('<html><title>Just a moment...</title></html>', { status: 200 });
+    await assert.rejects(fetchBanPage('https://x/bans'), { code: 'challenge' });
+    reply = () => new Response('nope', { status: 502 });
+    await assert.rejects(fetchBanPage('https://x/bans'), { code: 'http', message: 'HTTP 502' });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('find me: parses the ask, refuses minors, keeps ages 21+', () => {
   assert.equal(MATCH_RE.exec('find me a goth mommy')[1], 'goth mommy');
   assert.equal(MATCH_RE.exec('Find me an abg!')[1], 'abg');
@@ -2093,4 +2120,34 @@ test('banStatus reads a lookup page: unbanned, expired, active, re-ban, missing'
   assert.equal(banStatus(rows, at('2026-10-24T00:05:14Z')), 'unbanned');
   assert.equal(banStatus(rows, at('2026-08-18T11:09:43Z')), 'expired');
   assert.equal(banStatus(rows, at('2026-01-01T00:00:00Z')), null);
+});
+
+test('ingestBans: browser-sent pages post new bans, ask for lookups, then post the unban', async () => {
+  const { wb } = harness({ ban_discord_webhook: 'https://discord.test/bans' });
+  const posts = [];
+  wb._postDiscord = (userId, webhook, text, embed) => posts.push({ webhook, embed });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('', { status: 404 }); // Mojang name lookup: miss
+  const iso = (ms) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', '+00:00');
+  const now = Date.now();
+  const row = (at, player, expires) => `<tr><td><span data-utc="${iso(at)}">x</span></td><td><a>${player}</a></td>`
+    + `<td><a>2.1.a</a> Cheating (Shiva)</td><td>30 days</td><td>${expires}</td></tr>`;
+  const oldAt = Math.floor((now - 3 * 24 * 3600e3) / 1000) * 1000;
+  db.setPostedBans.run(USER, JSON.stringify([
+    { at: oldAt, player: 'Gaeey', rules: ['2.1.a'], reason: 'Cheating (Shiva)', duration: '30 days', expiresAt: now + 20 * 24 * 3600e3 },
+  ]));
+  try {
+    const page = `<tbody>${row(now - 60e3, 'znapsoftly', '<span data-utc="2027-01-01T00:00:00+00:00">x</span>')}</tbody>`;
+    assert.deepEqual(await wb.ingestBans(USER, page), ['Gaeey']);
+    assert.equal(posts.length, 1, 'the new ban is posted on the first pass');
+
+    const lookup = `<tbody>${row(oldAt, 'Gaeey', 'Unbanned 1 hour ago')}</tbody>`;
+    assert.deepEqual(await wb.ingestBans(USER, page, { gaeey: lookup }), []);
+    assert.equal(posts.length, 2, 'second pass posts only the unban');
+    assert.ok(!db.getWallState.get(USER).posted_bans.includes('Gaeey'));
+  } finally {
+    globalThis.fetch = realFetch;
+    clearInterval(wb._tickTimer);
+    db.updateSettings(USER, { ban_discord_webhook: '' });
+  }
 });

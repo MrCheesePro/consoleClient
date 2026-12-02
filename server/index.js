@@ -11,6 +11,7 @@ import { createApiRouter } from './api.js';
 import { createReportRouter } from './report.js';
 import BotManager from './bots/BotManager.js';
 import Hub from './ws/hub.js';
+import { DEFAULT_USER_ID } from './db/db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -21,6 +22,20 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const app = express();
 app.set('trust proxy', 1);
+
+// Ban feed via the operator's browser (scripts/cosmic-bans.user.js): Cloudflare won't serve the
+// bans page to the server, so Chrome reads it and posts the HTML here. No panel login (a userscript
+// can't hold one), so it needs `Authorization: Bearer <BAN_INGEST_TOKEN>`; unset = route off.
+// Registered before the global JSON parser so its bigger body limit applies.
+app.post('/ingest/bans', express.json({ limit: '5mb' }), async (req, res) => {
+  const want = Buffer.from(process.env.BAN_INGEST_TOKEN || '');
+  const got = Buffer.from(/^Bearer (.+)$/.exec(req.get('authorization') || '')?.[1] || '');
+  if (!want.length || got.length !== want.length || !crypto.timingSafeEqual(got, want)) return res.sendStatus(401);
+  const { bans, lookups } = req.body || {};
+  if (typeof bans !== 'string') return res.status(400).json({ error: 'bans must be the page HTML' });
+  const lookup = await botManager.wallBot.ingestBans(DEFAULT_USER_ID, bans, lookups && typeof lookups === 'object' ? lookups : {});
+  res.json({ lookup });
+});
 app.use(express.json());
 
 const sessionParser = session({
