@@ -223,7 +223,9 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   `wall_state` (`tax_due_at = 0` = none). Admins whisper `tax 5m 24hr` (`Error: Ongoing Tax` if one runs),
   `pending`, `unpaid` (everyone not `paid`), `confirm|deny <name>`, `tax end`; the panel does the same over WS (`taxStart/End/Confirm/Deny`).
   The bot is an alt and **can't receive /pay**, so payment is claim + confirm: `paid` sets `tax_status`
-  `claimed` and whispers every tax admin; only an admin sets `paid`. Every admin is told about each claim, so `confirmTax`/`denyTax` ignore a player already `paid` (and deny needs `claimed`): otherwise each admin re-logs or flips the same payment. A new tax resets
+  `claimed` and whispers every tax admin; only an admin sets `paid`. `paid <names>` claims for the sender
+  plus those taxed players (one deposit for several; any word that isn't a taxed player = not a claim), and
+  `confirm`/`deny` take several names. Every admin is told about each claim, so `confirmTax`/`denyTax` ignore a player already `paid` (and deny needs `claimed`): otherwise each admin re-logs or flips the same payment. A new tax resets
   everyone to `''`. The roster nickname (`label`, panel only, no guessing) shows **only** in
   the `pending` list, packed to the 100-char `/msg` limit (splits only when it must); every other
   message, post and log uses the IGN. `confirm`/`deny` accept either. `PATCH /api/wall/players`

@@ -1378,20 +1378,29 @@ export default class WallBot {
     const tax = this._taxRow(userId);
 
     if (cmd === 'paid') {
-      if (args.length) return false; // "paid 5 for that" in a DM isn't a tax claim
+      // `paid bob sam`: one deposit covering the sender plus named players. Every word must be a
+      // taxed player, so "paid 5 for that" in a DM still isn't a tax claim.
+      const others = args.map((a) => this._resolveTaxTarget(userId, a));
+      if (others.some((r) => !r)) return false;
       if (!tax) { this._whisper(userId, player, 'No tax is running.'); return true; }
-      if (!me?.tax) { this._whisper(userId, player, "You're not on the tax list."); return true; }
-      if (me.tax_status === 'paid') { this._whisper(userId, player, 'You already paid this tax.'); return true; }
-      if (me.tax_status === 'claimed') { this._whisper(userId, player, 'Still waiting for the IRS to confirm.'); return true; }
-      setTaxStatus.run('claimed', userId, player);
-      this._whisper(userId, player, 'Got it. waiting for the IRS to confirm.');
-      const shown = this._shown(userId, me);
-      this._taxLog(userId, settings, `${shown} is waiting on confirmation`);
-      this._console(userId, `${shown} says they paid tax; waiting on confirmation.`);
-      // Every tax admin hears about it, so a claim never waits on one offline admin.
-      for (const a of listWallPlayers.all(userId).filter((r) => r.tax_admin)) {
-        this._whisper(userId, a.player, `${shown} paid? confirm ${shown} / deny ${shown}`);
+      if (!others.length) {
+        if (!me?.tax) { this._whisper(userId, player, "You're not on the tax list."); return true; }
+        if (me.tax_status === 'paid') { this._whisper(userId, player, 'You already paid this tax.'); return true; }
+        if (me.tax_status === 'claimed') { this._whisper(userId, player, 'Still waiting for the IRS to confirm.'); return true; }
       }
+      const rows = [...new Map([...(me?.tax ? [me] : []), ...others].map((r) => [r.player, r])).values()]
+        .filter((r) => r.tax_status === '');
+      if (!rows.length) { this._whisper(userId, player, 'They already paid or are waiting on confirmation.'); return true; }
+      for (const r of rows) setTaxStatus.run('claimed', userId, r.player);
+      const shown = this._shown(userId, me || { player });
+      const names = rows.map((r) => this._shown(userId, r));
+      const solo = names.length === 1 && rows[0].player === player;
+      this._whisper(userId, player, solo ? 'Got it. waiting for the IRS to confirm.' : `Got it: ${names.join(', ')}. waiting for the IRS to confirm.`);
+      this._taxLog(userId, settings, solo ? `${shown} is waiting on confirmation` : `${shown} paid for ${names.join(', ')}; waiting on confirmation`);
+      this._console(userId, solo ? `${shown} says they paid tax; waiting on confirmation.` : `${shown} says they paid tax for ${names.join(', ')}; waiting on confirmation.`);
+      // Every tax admin hears about it, so a claim never waits on one offline admin.
+      const ask = solo ? `${shown} paid? confirm ${shown} / deny ${shown}` : `${shown} paid for ${names.join(' ')}? confirm ${names.join(' ')}`;
+      for (const a of listWallPlayers.all(userId).filter((r) => r.tax_admin)) this._whisper(userId, a.player, ask);
       this.broadcast(userId);
       return true;
     }
@@ -1454,17 +1463,21 @@ export default class WallBot {
       return true;
     }
 
-    // confirm / deny <player>
-    const row = this._resolveTaxTarget(userId, args[0]);
-    const target = row?.player;
-    if (!row?.tax) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list>`); return true; }
-    // Every admin is told about a claim, so a second admin's confirm/deny usually lands after the
-    // first one settled it. Refuse those, or each admin re-logs (or flips) the same payment.
-    if (row.tax_status === 'paid') { this._whisper(userId, player, `${this._shown(userId, row)} is already confirmed.`); return true; }
-    if (cmd === 'deny' && row.tax_status !== 'claimed') { this._whisper(userId, player, `${this._shown(userId, row)} hasn't claimed a payment.`); return true; }
-    if (cmd === 'confirm') this.confirmTax(userId, target, this._shown(userId, me));
-    else this.denyTax(userId, target, this._shown(userId, me));
-    this._whisper(userId, player, `${cmd === 'confirm' ? 'Confirmed' : 'Denied'} ${this._shown(userId, row)}.`);
+    // confirm / deny <player> [player ...]
+    if (!args.length) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list>`); return true; }
+    const done = [];
+    for (const arg of args) {
+      const row = this._resolveTaxTarget(userId, arg);
+      if (!row?.tax) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list> (${arg}?)`); continue; }
+      // Every admin is told about a claim, so a second admin's confirm/deny usually lands after the
+      // first one settled it. Refuse those, or each admin re-logs (or flips) the same payment.
+      if (row.tax_status === 'paid') { this._whisper(userId, player, `${this._shown(userId, row)} is already confirmed.`); continue; }
+      if (cmd === 'deny' && row.tax_status !== 'claimed') { this._whisper(userId, player, `${this._shown(userId, row)} hasn't claimed a payment.`); continue; }
+      if (cmd === 'confirm') this.confirmTax(userId, row.player, this._shown(userId, me));
+      else this.denyTax(userId, row.player, this._shown(userId, me));
+      done.push(this._shown(userId, row));
+    }
+    if (done.length) this._whisper(userId, player, `${cmd === 'confirm' ? 'Confirmed' : 'Denied'} ${done.join(', ')}.`);
     return true;
   }
 

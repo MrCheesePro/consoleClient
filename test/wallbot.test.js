@@ -1977,6 +1977,20 @@ test('tax: start, ongoing, paid claim, pending, confirm, reset on next tax', () 
     dm('Boss', 'unpaid');
     assert.match(whispers.pop()[1], /^Unpaid \(1\): sam$/i);
 
+    // One deposit covering someone else: `paid <names>` claims them too, one confirm settles both.
+    add('ann', { tax: 1 });
+    whispers.length = 0;
+    dm('Sam', 'paid ann');
+    assert.equal(db.getWallPlayer.get(USER, 'sam').tax_status, 'claimed');
+    assert.equal(db.getWallPlayer.get(USER, 'ann').tax_status, 'claimed');
+    assert.match(whispers.find(([p]) => p === 'boss')[1], /^sam paid for sam ann\? confirm sam ann$/i);
+    dm('Sam', 'paid 5 for that');
+    dm('Boss', 'confirm sam ann');
+    assert.equal(db.getWallPlayer.get(USER, 'sam').tax_status, 'paid');
+    assert.equal(db.getWallPlayer.get(USER, 'ann').tax_status, 'paid');
+    assert.deepEqual(whispers.pop(), ['boss', 'Confirmed Sam, ann.']);
+    for (const p of ['sam', 'ann']) db.setTaxStatus.run('', USER, p);
+
     // Reminder pings only the unpaid.
     db.setTaxReminderAt.run(0, USER);
     wb._taxTick(USER);
