@@ -4,7 +4,7 @@ import { parseFactionInfo, diffFaction, describeEvent, factionEmbeds, factionLis
 import {
   getSettings, listAccounts, getAccountById, getLeaderboard, upsertLeaderboard,
   logChatLine, pruneChat,
-  getFactionWatch, listFactionWatch, upsertFactionWatch, insertFactionLog, recentFactionLog,
+  getFactionWatch, listFactionWatch, upsertFactionWatch, insertFactionLog, recentFactionLog, getTaxPreset,
 } from '../db/db.js';
 
 const MAX_BOTS_PER_USER = Number(process.env.MAX_BOTS_PER_USER || 20);
@@ -444,26 +444,7 @@ export default class BotManager {
       }
     }
     if (!webhook) return msgId;
-    const body = JSON.stringify({ embeds: [factionListEmbed(info.name, info, recent, now)], allowed_mentions: { parse: [] } });
-    try {
-      if (msgId) {
-        const url = new URL(webhook);
-        url.pathname += `/messages/${msgId}`;
-        const res = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
-        if (res.ok) return msgId;
-        // 404 = message deleted or the webhook changed: post a fresh one. Anything else, keep the
-        // id and try editing again next poll rather than piling up duplicates.
-        if (res.status !== 404) throw new Error(`HTTP ${res.status}`);
-      }
-      const url = new URL(webhook);
-      url.searchParams.set('wait', 'true');
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()).id;
-    } catch (e) {
-      this.emitToUser(userId, { type: 'error', message: `Faction watch: Discord list update failed: ${e.message}` });
-      return msgId;
-    }
+    return this.wallBot._upsertDiscord(userId, webhook, factionListEmbed(info.name, info, recent, now), msgId, 'Faction watch');
   }
 
   // ---- Wall bot ----
@@ -491,12 +472,20 @@ export default class BotManager {
   wallBroadcast(userId) { this.wallBot.broadcast(userId); }
   wallReload(userId) { this.wallBot.reload(userId); }
   postCheckBoard(userId, sort) { this.wallBot.postCheckBoard(userId, sort); }
-  taxStart(userId, amount, duration) {
+  taxStart(userId, { amount, duration, lateAmount, presetId } = {}) {
+    const preset = presetId ? getTaxPreset.get(userId, Number(presetId)) : null;
+    if (preset) {
+      return this.wallBot.startTax(userId, preset.amount, preset.duration_ms, 'panel', { late: preset.late_amount, name: preset.name });
+    }
     const a = parseTaxAmount(amount);
     const d = parseTaxDuration(duration);
     if (!a || !d) return this.wallBot._error(userId, 'Tax: enter an amount like 5m and a time like 24hr.');
-    this.wallBot.startTax(userId, a, d, 'panel');
+    // Blank late amount = no late fee (the debt stays the base amount).
+    const late = String(lateAmount ?? '').trim() ? parseTaxAmount(lateAmount) : a;
+    if (!late) return this.wallBot._error(userId, 'Tax: the late amount should look like 40m (or leave it blank).');
+    this.wallBot.startTax(userId, a, d, 'panel', { late });
   }
+  taxSold(userId, player) { this.wallBot.soldBox(userId, player); }
   taxEnd(userId) { this.wallBot.endTax(userId); }
   taxConfirm(userId, player) { this.wallBot.confirmTax(userId, player); }
   taxDeny(userId, player) { this.wallBot.denyTax(userId, player); }

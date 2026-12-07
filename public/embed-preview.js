@@ -26,9 +26,30 @@ function fill(template, values) {
 // The small subset of Discord markdown the bot's messages use: **bold**, *italic*, `code`,
 // `> ` quote lines, line breaks.
 // Text is set through textContent first, so nothing from a template is ever parsed as HTML.
+// Discord timestamps (<t:unix:F> / <t:unix:R>) as the reader would see them.
+function timestamps(text) {
+  return String(text).replace(/<t:(\d+):([A-Za-z])>/g, (_, sec, style) => {
+    const at = new Date(Number(sec) * 1000);
+    if (style !== 'R') return at.toLocaleString([], { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const mins = Math.round((at - Date.now()) / 60000);
+    const abs = Math.abs(mins);
+    const span = abs < 60 ? `${abs} minute${abs === 1 ? '' : 's'}` : abs < 2880 ? `${Math.round(abs / 60)} hours` : `${Math.round(abs / 1440)} days`;
+    return mins >= 0 ? `in ${span}` : `${span} ago`;
+  });
+}
+
 function markdown(text) {
   const frag = document.createDocumentFragment();
-  String(text).split('\n').forEach((line, i) => {
+  // ```code blocks``` (the tax board's table) render as one monospace block.
+  const parts = timestamps(text).split(/```\n?([\s\S]*?)```/);
+  if (parts.length > 1) {
+    parts.forEach((part, i) => {
+      if (i % 2) frag.appendChild(el('pre', 'dp-codeblock', part.replace(/\n$/, '')));
+      else if (part.trim()) frag.appendChild(markdown(part.replace(/^\n+|\n+$/g, '')));
+    });
+    return frag;
+  }
+  String(parts[0]).split('\n').forEach((line, i) => {
     if (i && !line.startsWith('> ')) frag.appendChild(document.createElement('br'));
     let target = frag;
     if (line.startsWith('> ')) {
@@ -67,6 +88,16 @@ function destination(channel) {
   if (channel === 'report') {
     if (!on('reports_enabled')) return { text: 'not sent: reports are turned off', sent: false };
     return value('report_discord_webhook') ? { text: '→ reports webhook', sent: true } : { text: 'not sent: reports webhook is blank', sent: false };
+  }
+  if (channel === 'tax' || channel === 'tax_board') {
+    if (channel === 'tax_board' && value('tax_log_discord_webhook')) return { text: '→ tax board webhook', sent: true };
+    if (value('tax_discord_webhook')) return { text: '→ tax announcements webhook', sent: true };
+    return value('wall_discord_webhook') ? { text: '→ wall webhook', sent: true } : { text: 'not sent: no webhook set', sent: false };
+  }
+  if (channel === 'leaderboard') {
+    if (on('leaderboard_to_discord') && value('leaderboard_discord_webhook')) return { text: '→ leaderboard webhook', sent: true };
+    if (on('wall_to_discord') && value('wall_discord_webhook')) return { text: '→ wall webhook', sent: true };
+    return { text: 'not sent: no webhook is on for this', sent: false };
   }
   if (channel === 'fwatch_claims' && value('fwatch_claims_discord_webhook')) return { text: '→ claim log webhook', sent: true };
   if (channel === 'fwatch' || channel === 'fwatch_claims') {
@@ -166,6 +197,7 @@ function renderReport() {
 function render() {
   renderReport();
   if (fwatchSamples) renderFactionWatch();
+  renderTax();
   const wallRoot = document.getElementById('wall-preview');
   const outpostRoot = document.getElementById('outpost-preview');
   const weewooRoot = document.getElementById('weewoo-preview');
@@ -283,6 +315,61 @@ async function renderFactionWatch() {
     title: e.title, fields: e.fields, footer: e.footer?.text,
   })));
 }
+// Tax posts come from the server's own builders (WallBot#taxPreview): the live board as it is now
+// while a tax runs, else the tax typed into the start form, before it's started.
+let taxKey = null;
+let taxTimer = null;
+function renderTax(force = false) {
+  const root = document.getElementById('tax-preview');
+  if (!root || document.getElementById('app')?.classList.contains('hidden')) return;
+  const running = !document.getElementById('tax-running').hidden;
+  const v = (id) => document.getElementById(id).value.trim();
+  const q = running ? '' : new URLSearchParams({
+    amount: v('tax-amount') + v('tax-amount-unit'),
+    late: v('tax-late') ? v('tax-late') + v('tax-late-unit') : '',
+    duration: v('tax-duration') + v('tax-duration-unit'),
+  }).toString();
+  if (!force && q === taxKey) return;
+  taxKey = q;
+  clearTimeout(taxTimer);
+  taxTimer = setTimeout(async () => {
+    const res = await fetch(`/api/tax/preview${q ? `?${q}` : ''}`).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : { error: 'Could not reach the panel.' };
+    if (!res?.ok) { root.replaceChildren(el('p', 'dp-when', data.error || 'Preview failed.')); return; }
+    const names = { start: 'Tax start', reminder: 'Every 12h', overdue: 'At the due time' };
+    const where = { start: 'pings everyone taxed', reminder: 'pings only unpaid', overdue: 'pings everyone not confirmed, then ends the tax' };
+    const card = (e, opts) => embed({ color: hex(e.color), title: e.title, description: e.description, fields: e.fields, footer: e.footer?.text, ...opts });
+    root.replaceChildren(
+      card(data.board, {
+        name: data.draft ? 'Live tax board (once started)' : 'Live tax board (right now)', channel: 'tax_board',
+        when: 'One message, edited as players claim and admins confirm, deny or sell a box. A new tax posts a new one.',
+      }),
+      ...data.pings.map((p) => card(p.embed, {
+        name: names[p.kind], channel: 'tax', when: where[p.kind],
+        ping: p.mentions.length ? p.mentions.map((n) => `@${n}`).join(' ') : null,
+      })),
+    );
+  }, 250);
+}
+window.addEventListener('taxchange', () => renderTax(true));
+
+// The /f top message from the last board read (same leaderboardEmbed the bot posts).
+async function renderLeaderboardPreview() {
+  const root = document.getElementById('leaderboard-preview');
+  if (!root) return;
+  const res = await fetch('/api/leaderboard/preview').catch(() => null);
+  const data = res?.ok ? await res.json().catch(() => null) : null;
+  if (!data) { root.replaceChildren(el('p', 'dp-when', 'Preview failed.')); return; }
+  root.replaceChildren(embed({
+    name: 'Top Factions (edited every refresh)', channel: 'leaderboard', color: hex(data.embed.color),
+    when: data.updatedAt ? `Last read ${new Date(data.updatedAt).toLocaleString()}.` : 'No board read yet; it fills in after the first refresh.',
+    title: data.embed.title, description: data.embed.description, footer: data.embed.footer?.text,
+  }));
+}
+document.querySelector('#leaderboard-preview')?.closest('details')?.addEventListener('toggle', (e) => {
+  if (e.target.open) renderLeaderboardPreview();
+});
+
 const factionsView = document.getElementById('view-factions');
 if (factionsView) {
   new MutationObserver(() => { if (!factionsView.classList.contains('hidden')) renderFactionWatch(); })

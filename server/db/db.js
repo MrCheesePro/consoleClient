@@ -46,7 +46,7 @@ export const WALL_TRIGGER_DEFAULT = 'walls, check';
 export const COMMAND_DEFAULTS = {
   cmd_verify: 'verify', cmd_report: 'report', cmd_match: 'find me',
   cmd_tax: 'tax', cmd_paid: 'paid', cmd_pending: 'pending', cmd_unpaid: 'unpaid',
-  cmd_confirm: 'confirm', cmd_deny: 'deny',
+  cmd_confirm: 'confirm', cmd_deny: 'deny', cmd_sold: 'sold',
 };
 export const RAID_TRIGGER_DEFAULT = 'weewoo';
 
@@ -328,6 +328,56 @@ db.exec(`
   addColumn('posted_bans', `posted_bans TEXT NOT NULL DEFAULT ''`);
 }
 
+// Live Discord messages edited in place: the tax board (wall_state) and the /f top board.
+{
+  const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some((r) => r.name === c);
+  if (!has('wall_state', 'tax_board_msg')) db.exec(`ALTER TABLE wall_state ADD COLUMN tax_board_msg TEXT NOT NULL DEFAULT ''`);
+  if (!has('leaderboard', 'msg_id')) db.exec(`ALTER TABLE leaderboard ADD COLUMN msg_id TEXT NOT NULL DEFAULT ''`);
+}
+
+// Tax ledger. One `taxes` row per tax ever started (ended_at = 0 = the running one), one
+// `tax_dues` row per taxed player per tax. Debt is never stored: it's every due on a tax that
+// reached its due time (ended_early = 0) that isn't paid or sold (see owedFor in WallBot.js).
+// tax_dues.status: '' unpaid | 'claimed' (said "paid", awaiting an admin) | 'paid' | 'sold'.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS taxes (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id          TEXT    NOT NULL,
+    name             TEXT    NOT NULL DEFAULT '',
+    amount           INTEGER NOT NULL,
+    late_amount      INTEGER NOT NULL,
+    started_at       INTEGER NOT NULL,
+    due_at           INTEGER NOT NULL,
+    last_reminder_at INTEGER NOT NULL DEFAULT 0,
+    started_by       TEXT    NOT NULL DEFAULT '',
+    ended_at         INTEGER NOT NULL DEFAULT 0,
+    ended_early      INTEGER NOT NULL DEFAULT 0,
+    late_noted       INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS tax_dues (
+    tax_id  INTEGER NOT NULL REFERENCES taxes(id) ON DELETE CASCADE,
+    user_id TEXT    NOT NULL,
+    player  TEXT    NOT NULL,
+    status  TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (tax_id, player)
+  );
+  CREATE INDEX IF NOT EXISTS tax_dues_user_player ON tax_dues(user_id, player);
+  CREATE TABLE IF NOT EXISTS tax_presets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     TEXT    NOT NULL,
+    name        TEXT    NOT NULL,
+    amount      INTEGER NOT NULL,
+    late_amount INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tax_upgrades (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT    NOT NULL,
+    name    TEXT    NOT NULL,
+    cost    INTEGER NOT NULL
+  );
+`);
+
 // Tax tags live on the roster row, so a rename (linkPlayerUuid) carries them along.
 // tax_status: '' unpaid | 'claimed' (said "paid", awaiting an admin) | 'paid' (confirmed).
 {
@@ -485,6 +535,7 @@ export const upsertLeaderboard = db.prepare(`
   INSERT INTO leaderboard (user_id, updated_at, entries) VALUES (@user_id, @updated_at, @entries)
   ON CONFLICT(user_id) DO UPDATE SET updated_at = @updated_at, entries = @entries
 `);
+export const setLeaderboardMsg = db.prepare(`UPDATE leaderboard SET msg_id = ? WHERE user_id = ?`);
 
 // ---- Faction watch ----
 export const getFactionWatch = db.prepare(`SELECT * FROM faction_watch WHERE user_id = ? AND faction = ?`);
@@ -555,7 +606,7 @@ export const allWallCheckers = db.prepare(
 );
 
 export const listWallPlayers = db.prepare(
-  `SELECT player, display_name, verified, label, added_at, tax, tax_admin, discord_id, tax_status, dm_channels
+  `SELECT player, display_name, verified, label, added_at, tax, tax_admin, discord_id, dm_channels
    FROM wall_players WHERE user_id = ? ORDER BY player ASC`
 );
 const _displayStmts = ['wall_stats', 'wall_players'].map((t) => db.prepare(
@@ -586,25 +637,68 @@ export const updateWallPlayerTax = db.prepare(
      dm_channels = @dm_channels
    WHERE user_id = @user_id AND player = @player`
 );
-export const setTaxStatus = db.prepare(
-  `UPDATE wall_players SET tax_status = ? WHERE user_id = ? AND player = ?`
-);
-export const resetTaxStatuses = db.prepare(`UPDATE wall_players SET tax_status = '' WHERE user_id = ?`);
-export const saveTax = db.prepare(`
-  INSERT INTO wall_state (user_id, tax_amount, tax_started_at, tax_due_at, tax_last_reminder_at, tax_started_by)
-  VALUES (@user_id, @tax_amount, @tax_started_at, @tax_due_at, @tax_last_reminder_at, @tax_started_by)
-  ON CONFLICT(user_id) DO UPDATE SET tax_amount = @tax_amount, tax_started_at = @tax_started_at,
-    tax_due_at = @tax_due_at, tax_last_reminder_at = @tax_last_reminder_at, tax_started_by = @tax_started_by
-`);
 export const setPostedBans = db.prepare(`
   INSERT INTO wall_state (user_id, posted_bans) VALUES (?, ?)
   ON CONFLICT(user_id) DO UPDATE SET posted_bans = excluded.posted_bans
 `);
-export const setTaxReminderAt = db.prepare(`UPDATE wall_state SET tax_last_reminder_at = ? WHERE user_id = ?`);
-export const clearTax = db.prepare(
-  `UPDATE wall_state SET tax_amount = 0, tax_started_at = 0, tax_due_at = 0, tax_last_reminder_at = 0,
-   tax_started_by = '' WHERE user_id = ?`
+// ---- Tax ledger ----
+export const currentTax = db.prepare(`SELECT * FROM taxes WHERE user_id = ? AND ended_at = 0 ORDER BY id DESC LIMIT 1`);
+export const lastTax = db.prepare(`SELECT * FROM taxes WHERE user_id = ? ORDER BY id DESC LIMIT 1`);
+const _insertTax = db.prepare(`
+  INSERT INTO taxes (user_id, name, amount, late_amount, started_at, due_at, last_reminder_at, started_by)
+  VALUES (@user_id, @name, @amount, @late_amount, @started_at, @due_at, @last_reminder_at, @started_by)
+`);
+const _insertDue = db.prepare(`INSERT OR IGNORE INTO tax_dues (tax_id, user_id, player, status) VALUES (?, ?, ?, ?)`);
+/** A new tax plus one '' due per listed player, in one step. Returns the tax id. */
+export const insertTax = db.transaction((tax, players) => {
+  const id = Number(_insertTax.run(tax).lastInsertRowid);
+  for (const p of players) _insertDue.run(id, tax.user_id, p, '');
+  return id;
+});
+export const duesForTax = db.prepare(`SELECT player, status FROM tax_dues WHERE tax_id = ? ORDER BY player`);
+/** Every unsettled due ('' or 'claimed') with its tax, the running one included. */
+export const openDues = db.prepare(`
+  SELECT d.tax_id, d.player, d.status, t.amount, t.late_amount, t.due_at, t.ended_at, t.ended_early
+  FROM tax_dues d JOIN taxes t ON t.id = d.tax_id
+  WHERE d.user_id = ? AND d.status IN ('', 'claimed') ORDER BY d.tax_id
+`);
+export const setDueStatus = db.prepare(`UPDATE tax_dues SET status = ? WHERE tax_id = ? AND player = ?`);
+export const endTaxRow = db.prepare(`UPDATE taxes SET ended_at = ?, ended_early = ? WHERE id = ?`);
+export const setTaxReminderAt = db.prepare(`UPDATE taxes SET last_reminder_at = ? WHERE id = ?`);
+export const setTaxLateNoted = db.prepare(`UPDATE taxes SET late_noted = 1 WHERE id = ?`);
+/** Ended-normally taxes whose 24h grace ran out but the board hasn't been redrawn for yet. */
+export const taxesPastGrace = db.prepare(
+  `SELECT id FROM taxes WHERE user_id = ? AND ended_at > 0 AND ended_early = 0 AND late_noted = 0 AND ended_at <= ?`
 );
+export const setTaxBoardMsg = db.prepare(`
+  INSERT INTO wall_state (user_id, tax_board_msg) VALUES (?, ?)
+  ON CONFLICT(user_id) DO UPDATE SET tax_board_msg = excluded.tax_board_msg
+`);
+export const listTaxPresets = db.prepare(`SELECT * FROM tax_presets WHERE user_id = ? ORDER BY name COLLATE NOCASE`);
+export const getTaxPreset = db.prepare(`SELECT * FROM tax_presets WHERE user_id = ? AND id = ?`);
+export const insertTaxPreset = db.prepare(`
+  INSERT INTO tax_presets (user_id, name, amount, late_amount, duration_ms)
+  VALUES (@user_id, @name, @amount, @late_amount, @duration_ms)
+`);
+export const deleteTaxPreset = db.prepare(`DELETE FROM tax_presets WHERE user_id = ? AND id = ?`);
+export const listTaxUpgrades = db.prepare(`SELECT * FROM tax_upgrades WHERE user_id = ? ORDER BY name COLLATE NOCASE`);
+export const insertTaxUpgrade = db.prepare(`INSERT INTO tax_upgrades (user_id, name, cost) VALUES (@user_id, @name, @cost)`);
+export const deleteTaxUpgrade = db.prepare(`DELETE FROM tax_upgrades WHERE user_id = ? AND id = ?`);
+
+// One-time move of a tax running under the old single-tax columns into the ledger.
+{
+  const old = db.prepare(`SELECT * FROM wall_state WHERE tax_due_at > 0`).all();
+  for (const w of old) {
+    if (currentTax.get(w.user_id)) continue;
+    const players = db.prepare(`SELECT player, tax_status FROM wall_players WHERE user_id = ? AND tax = 1`).all(w.user_id);
+    const id = insertTax({
+      user_id: w.user_id, name: '', amount: w.tax_amount, late_amount: w.tax_amount, started_at: w.tax_started_at,
+      due_at: w.tax_due_at, last_reminder_at: w.tax_last_reminder_at, started_by: w.tax_started_by,
+    }, players.map((p) => p.player));
+    for (const p of players) if (p.tax_status) setDueStatus.run(p.tax_status, id, p.player);
+    db.prepare(`UPDATE wall_state SET tax_due_at = 0 WHERE user_id = ?`).run(w.user_id);
+  }
+}
 
 export const insertReport = db.prepare(
   `INSERT INTO reports (user_id, player, about, text, anonymous, kind, created_at)
@@ -628,6 +722,7 @@ const _linkStmts = Object.fromEntries(['wall_stats', 'wall_players'].map((t) => 
   adopt: db.prepare(`UPDATE ${t} SET uuid = ? WHERE user_id = ? AND player = ?`),
   rename: db.prepare(`UPDATE ${t} SET player = ? WHERE user_id = ? AND player = ?`),
 }]));
+const _renameDues = db.prepare(`UPDATE tax_dues SET player = ? WHERE user_id = ? AND player = ?`);
 export const linkPlayerUuid = db.transaction((userId, uuid, player) => {
   const renamed = [];
   for (const [table, q] of Object.entries(_linkStmts)) {
@@ -638,10 +733,16 @@ export const linkPlayerUuid = db.transaction((userId, uuid, player) => {
       q.adopt.run(uuid, userId, player); // pre-UUID row under this name: it's ours now
       continue;
     }
-    if (other) q.rename.run(`~${other.uuid || player}`, userId, player);
+    if (other) {
+      q.rename.run(`~${other.uuid || player}`, userId, player);
+      if (table === 'wall_players') _renameDues.run(`~${other.uuid || player}`, userId, player);
+    }
     if (mine) {
       q.rename.run(player, userId, mine.player);
-      if (table === 'wall_players') renamed.push(mine.player);
+      if (table === 'wall_players') {
+        _renameDues.run(player, userId, mine.player); // tax debt follows the player, like the roster row
+        renamed.push(mine.player);
+      }
     }
   }
   return renamed; // old roster names, for the console

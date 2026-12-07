@@ -13,7 +13,7 @@ const {
   default: WallBot, parseChatLine, compileTriggers, isQuietHours, normalizePlayer,
   fillPlaceholders, formatDuration, formatClock,
   RAID_OUTPOST_CLAIMED_RE, RAID_OUTPOST_LOST_RE, formatCheckBoard, cleanUuid,
-  parseMatchQuery, matchCommand, MINOR_RE, buildMatchProfile,
+  parseMatchQuery, matchCommand, MINOR_RE, buildMatchProfile, owedFor, formatTaxBoard,
 } = await import('../server/bots/WallBot.js');
 
 const USER = 'local';
@@ -195,6 +195,10 @@ function clearWallTables() {
     raid_outpost_state: 'IDLE', raid_outpost_holder: '', raid_outpost_claimed_at: 0, last_raid_check_at: 0,
   });
   for (const row of db.listWallPlayers.all(USER)) db.deleteWallPlayer.run(USER, row.player);
+}
+
+function clearTaxes() {
+  db.default.exec(`DELETE FROM tax_dues; DELETE FROM taxes; DELETE FROM tax_presets; UPDATE wall_state SET tax_board_msg = ''`);
 }
 
 test('an unauthorized player\'s trigger writes nothing', () => {
@@ -788,8 +792,8 @@ async function capturePost(configure) {
   const posts = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts) => {
-    posts.push({ url, body: JSON.parse(opts.body) });
-    return { ok: true, status: 204 };
+    posts.push({ url: String(url), method: opts.method, body: JSON.parse(opts.body) });
+    return { ok: true, status: 200, json: async () => ({ id: 'msg1' }) };
   };
   try {
     await configure();
@@ -954,16 +958,22 @@ test('the leaderboard posts a Discord embed and never echoes into Minecraft', as
   });
   const session = { account: { id: 'a', username: 'captunnel' }, bot: { username: 'captunnel' }, status: 'online', sendChat: (m) => sent.push(m) };
   const wb = new WallBot({ emitToUser() {}, resolveSession: () => session });
+  db.upsertLeaderboard.run({ user_id: USER, updated_at: 1, entries: '[]' });
+  db.setLeaderboardMsg.run('', USER);
   try {
-    const posts = await capturePost(async () => {
-      wb.postLeaderboard(USER, [
-        { rank: 1, name: 'TurtleGang', points: 100898, gain: null },
-        { rank: 2, name: 'RastaMouse', points: 73376, gain: -1004 },
-      ]);
-    });
+    const board = [
+      { rank: 1, name: 'TurtleGang', points: 100898, gain: null },
+      { rank: 2, name: 'RastaMouse', points: 73376, gain: -1004 },
+    ];
+    const posts = await capturePost(async () => { await wb.postLeaderboard(USER, board); });
 
     assert.equal(posts.length, 1);
-    assert.equal(posts[0].url, 'https://discord.test/board', 'uses its own channel');
+    assert.equal(posts[0].url, 'https://discord.test/board?wait=true', 'uses its own channel');
+    assert.equal(db.getLeaderboard.get(USER).msg_id, 'msg1', 'keeps the message id');
+
+    // The next refresh edits that one message instead of posting another.
+    const again = await capturePost(async () => { await wb.postLeaderboard(USER, board); });
+    assert.deepEqual(again.map((p) => [p.method, p.url]), [['PATCH', 'https://discord.test/board/messages/msg1']]);
 
     const embed = posts[0].body.embeds[0];
     assert.equal(embed.title, 'Top Factions');
@@ -987,10 +997,12 @@ test('the leaderboard falls back to the wall webhook, and stays quiet with no en
   const session = { account: { id: 'a', username: 'captunnel' }, bot: { username: 'captunnel' }, status: 'online', sendChat() {} };
   const wb = new WallBot({ emitToUser() {}, resolveSession: () => session });
   try {
+    db.upsertLeaderboard.run({ user_id: USER, updated_at: 1, entries: '[]' });
+    db.setLeaderboardMsg.run('', USER);
     let posts = await capturePost(async () => {
-      wb.postLeaderboard(USER, [{ rank: 1, name: 'TurtleGang', points: 1, gain: null }]);
+      await wb.postLeaderboard(USER, [{ rank: 1, name: 'TurtleGang', points: 1, gain: null }]);
     });
-    assert.equal(posts[0].url, 'https://discord.test/wall');
+    assert.equal(posts[0].url, 'https://discord.test/wall?wait=true');
 
     posts = await capturePost(async () => { wb.postLeaderboard(USER, []); });
     assert.equal(posts.length, 0, 'an empty board is not worth a post');
@@ -1956,104 +1968,241 @@ test('tax: amount and duration parsing', async () => {
   assert.equal(formatMoney(5_000_000), '$5,000,000');
 });
 
-test('tax: start, ongoing, paid claim, pending, confirm, reset on next tax', () => {
+function taxFixture() {
   clearWallTables();
-  db.clearTax.run(USER);
-  db.updateSettings(USER, {
-    wall_enabled: 1, wall_require_verified: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1,
-    tax_discord_webhook: 'https://discord.test/tax', tax_log_discord_webhook: 'https://discord.test/taxlog',
-  });
+  clearTaxes();
   const add = (player, tags) => {
     db.upsertWallPlayer.run({ user_id: USER, player, verified: 1, label: '', added_at: Date.now() });
     db.updateWallPlayerTax.run({ user_id: USER, player, tax: 0, tax_admin: 0, discord_id: '', label: '', dm_channels: '', ...tags });
   };
-  add('boss', { tax_admin: 1 });
-  add('bob', { tax: 1, discord_id: '123456789012345678' });
-  add('sam', { tax: 1 });
   const session = { account: { id: 'a', username: 'wallbot' }, bot: { username: 'wallbot' }, status: 'online', sendChat() {} };
   const wb = new WallBot({ emitToUser() {}, resolveSession: () => session });
   const whispers = [];
   wb._whisper = (userId, player, text) => whispers.push([player, text]);
   const posts = [];
   wb._postDiscord = (userId, webhook, text, embed, role, users = []) => posts.push({ webhook, text, embed, users });
+  const boards = [];
+  wb._upsertDiscord = async (userId, webhook, embed, msgId) => { boards.push({ webhook, embed, msgId }); return msgId || `m${boards.length}`; };
   const dm = (from, msg) => wb.handleChat(USER, session, `[${from} -> me] ${msg}`);
+  const status = (player) => {
+    const tax = db.currentTax.get(USER) || db.lastTax.get(USER);
+    return db.duesForTax.all(tax.id).find((d) => d.player === player)?.status;
+  };
+  const owed = (player, now = Date.now()) => owedFor(db.openDues.all(USER), now).get(player)?.owed || 0;
+  return { add, wb, whispers, posts, boards, dm, status, owed };
+}
+
+// Push the running tax past its due time, as if `ago` ms have passed since then.
+function expireTax(wb, ago = 0) {
+  const tax = db.currentTax.get(USER);
+  db.default.prepare('UPDATE taxes SET due_at = ? WHERE id = ?').run(Date.now() - ago, tax.id);
+  wb._taxTick(USER);
+  db.default.prepare('UPDATE taxes SET ended_at = ? WHERE id = ?').run(Date.now() - ago, tax.id);
+}
+
+test('tax: start, ongoing, paid claim, pending, confirm; no log posts, the board edits instead', async () => {
+  const { add, wb, whispers, posts, boards, dm, status } = taxFixture();
+  db.updateSettings(USER, {
+    wall_enabled: 1, wall_require_verified: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1,
+    tax_discord_webhook: 'https://discord.test/tax', tax_log_discord_webhook: 'https://discord.test/taxlog',
+  });
+  add('boss', { tax_admin: 1 });
+  add('bob', { tax: 1, discord_id: '123456789012345678' });
+  add('sam', { tax: 1 });
+  const settle = () => wb._stateFor(USER).taxBoardChain;
   try {
     dm('Bob', 'tax 5m 24hr');
-    assert.equal(db.getWallState.get(USER).tax_due_at, 0, 'non-admins cannot start a tax');
+    assert.equal(db.currentTax.get(USER), undefined, 'non-admins cannot start a tax');
 
-    dm('Boss', 'tax 5m 24hr');
+    dm('Boss', 'tax 5m 24hr 8m');
     assert.deepEqual(whispers.pop(), ['boss', 'Starting tax collection.']);
-    assert.equal(db.getWallState.get(USER).tax_amount, 5_000_000);
+    const tax = db.currentTax.get(USER);
+    assert.equal(tax.amount, 5_000_000);
+    assert.equal(tax.late_amount, 8_000_000, 'the trailing amount is the late amount');
     assert.equal(posts[0].webhook, 'https://discord.test/tax');
     assert.deepEqual(posts[0].users, ['123456789012345678'], 'start pings taxed players with a Discord ID');
+    await settle();
+    assert.equal(boards.length, 1);
+    assert.equal(boards[0].webhook, 'https://discord.test/taxlog', 'the board lives in the #tax log channel');
+    assert.equal(boards[0].msgId, '', 'a new tax posts a new board');
+    assert.match(boards[0].embed.title, /\$5,000,000 per player/, 'the board says the tax amount');
+    assert.match(boards[0].embed.description, /\$8,000,000/, 'and the late amount');
 
     dm('Boss', 'tax 1m 1hr');
     assert.deepEqual(whispers.pop(), ['boss', 'Error: Ongoing Tax']);
 
+    const before = posts.length;
     dm('Bob', 'paid');
-    assert.equal(db.getWallPlayer.get(USER, 'bob').tax_status, 'claimed');
-    assert.deepEqual(whispers.shift(), ['bob', 'Got it. waiting for the IRS to confirm.']);
-    assert.equal(whispers.shift()[0], 'boss', 'the starting admin hears about it');
-    const log = posts.at(-1);
-    assert.equal(log.webhook, 'https://discord.test/taxlog');
-    assert.equal(log.embed, undefined, 'the log is a plain code block, not an embed');
-    assert.match(log.text, /^```\n.*bob.* is waiting on confirmation\n```$/i);
+    assert.equal(status('bob'), 'claimed');
+    assert.deepEqual(whispers.shift(), ['bob', 'Got it (5m). waiting for the IRS to confirm.']);
+    assert.deepEqual(whispers.shift(), ['boss', 'Bob paid 5m? confirm Bob / deny Bob'], 'names as the server spelled them');
+    assert.equal(posts.length, before, 'no payment log post');
+    await settle();
+    assert.equal(boards.at(-1).msgId, 'm1', 'edits the same board');
+    assert.match(boards.at(-1).embed.description, /Bob\s+pending 5m/);
 
     dm('Boss', 'pending');
     assert.match(whispers.pop()[1], /^Waiting \(1\): bob$/i);
 
     dm('Boss', 'confirm bob');
-    assert.equal(db.getWallPlayer.get(USER, 'bob').tax_status, 'paid');
-    assert.match(posts.at(-1).text, /payment accepted by boss/i);
+    assert.equal(status('bob'), 'paid');
+    await settle();
+    assert.match(boards.at(-1).embed.description, /Bob\s+confirmed/);
 
-    // A second admin acting on the same claim must not log it again or flip it back.
+    // A second admin acting on the same claim finds nothing to do.
     add('boss2', { tax_admin: 1 });
-    const logged = posts.length;
     dm('Boss2', 'confirm bob');
-    assert.deepEqual(whispers.pop(), ['boss2', 'Bob is already confirmed.']);
+    assert.deepEqual(whispers.pop(), ['boss2', 'Bob has nothing to confirm.']);
     dm('Boss2', 'deny bob');
-    assert.equal(db.getWallPlayer.get(USER, 'bob').tax_status, 'paid');
-    assert.equal(posts.length, logged, 'no duplicate tax log');
+    assert.equal(status('bob'), 'paid');
 
     dm('Boss', 'unpaid');
     assert.match(whispers.pop()[1], /^Unpaid \(1\): sam$/i);
 
-    // One deposit covering someone else: `paid <names>` claims them too, one confirm settles both.
-    add('ann', { tax: 1 });
-    whispers.length = 0;
-    dm('Sam', 'paid ann');
-    assert.equal(db.getWallPlayer.get(USER, 'sam').tax_status, 'claimed');
-    assert.equal(db.getWallPlayer.get(USER, 'ann').tax_status, 'claimed');
-    assert.match(whispers.find(([p]) => p === 'boss')[1], /^sam paid for sam ann\? confirm sam ann$/i);
-    dm('Sam', 'paid 5 for that');
-    dm('Boss', 'confirm sam ann');
-    assert.equal(db.getWallPlayer.get(USER, 'sam').tax_status, 'paid');
-    assert.equal(db.getWallPlayer.get(USER, 'ann').tax_status, 'paid');
-    assert.deepEqual(whispers.pop(), ['boss', 'Confirmed Sam, ann.']);
-    for (const p of ['sam', 'ann']) db.setTaxStatus.run('', USER, p);
-
     // Reminder pings only the unpaid.
-    db.setTaxReminderAt.run(0, USER);
+    db.setTaxReminderAt.run(0, tax.id);
     wb._taxTick(USER);
     assert.deepEqual(posts.at(-1).users, [], 'sam has no Discord ID, bob already paid');
     assert.match(posts.at(-1).embed.fields[0].value, /sam/i);
 
-    // Due: overdue post closes it, and a new tax puts everyone back to not paid.
-    db.saveTax.run({ ...Object.fromEntries(['tax_amount', 'tax_started_at', 'tax_last_reminder_at', 'tax_started_by'].map((k) => [k, db.getWallState.get(USER)[k]])), user_id: USER, tax_due_at: 1 });
-    wb._taxTick(USER);
-    assert.equal(db.getWallState.get(USER).tax_due_at, 0);
+    // Due: overdue post closes it.
+    expireTax(wb);
+    assert.equal(db.currentTax.get(USER), undefined);
     assert.equal(posts.at(-1).embed.title, '🚨 Tax overdue');
-    dm('Boss', 'tax 5m 24hr');
-    assert.equal(db.getWallPlayer.get(USER, 'bob').tax_status, '');
   } finally {
     wb.stopAll();
-    db.clearTax.run(USER);
+    clearTaxes();
   }
+});
+
+test('tax: paid <names> claims several, one confirm settles them', () => {
+  const { add, wb, whispers, dm, status } = taxFixture();
+  db.updateSettings(USER, { wall_enabled: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '', tax_log_discord_webhook: '', wall_discord_webhook: '' });
+  add('boss', { tax_admin: 1 });
+  add('sam', { tax: 1 });
+  add('ann', { tax: 1 });
+  try {
+    dm('Boss', 'tax 5m 24hr');
+    whispers.length = 0;
+    dm('Sam', 'paid ann');
+    assert.equal(status('sam'), 'claimed');
+    assert.equal(status('ann'), 'claimed');
+    assert.deepEqual(whispers.find(([p]) => p === 'boss'), ['boss', 'Sam paid 10m for Sam ann? confirm Sam ann']);
+    dm('Sam', 'paid 5 for that'); // not a claim: "5", "for", "that" aren't taxed players
+    dm('Boss', 'confirm sam ann');
+    assert.equal(status('sam'), 'paid');
+    assert.equal(status('ann'), 'paid');
+    assert.deepEqual(whispers.pop(), ['boss', 'Confirmed Sam, ann.']);
+  } finally {
+    wb.stopAll();
+    clearTaxes();
+  }
+});
+
+test('tax debt: a missed tax carries over, 24h grace then the late amount, paid all, sold box', async () => {
+  const { add, wb, whispers, boards, dm, status, owed } = taxFixture();
+  db.updateSettings(USER, { wall_enabled: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '', tax_log_discord_webhook: 'https://discord.test/board', wall_discord_webhook: '' });
+  add('boss', { tax_admin: 1 });
+  add('bob', { tax: 1 });
+  add('sam', { tax: 1 });
+  const H = 3600e3;
+  try {
+    dm('Boss', 'tax 25m 24hr 40m');
+    dm('Sam', 'paid');
+    dm('Boss', 'confirm sam');
+    dm('Bob', 'paid');               // claimed, never confirmed: still owes
+    expireTax(wb);
+    assert.equal(owed('sam'), 0);
+    assert.equal(owed('bob'), 25e6, 'in the 24h grace it is still the base amount');
+    assert.equal(owed('bob', Date.now() + 25 * H), 40e6, 'after the grace, the late amount');
+
+    // Early end owes nothing.
+    dm('Boss', 'tax 10m 24hr');
+    dm('Boss', 'tax end');
+    assert.equal(owed('sam'), 0, 'an ended-early tax is never debt');
+
+    // Grace runs out: the board is redrawn once with the late amount.
+    db.default.prepare('UPDATE taxes SET ended_at = ? WHERE ended_early = 0').run(Date.now() - 25 * H);
+    db.default.prepare('UPDATE tax_dues SET status = ? WHERE player = ?').run('', 'bob'); // admin denied it
+    await wb._stateFor(USER).taxBoardChain;
+    boards.length = 0;
+    wb._taxTick(USER);
+    await wb._stateFor(USER).taxBoardChain;
+    assert.equal(boards.length, 1);
+    assert.match(boards[0].embed.description, /Bob\s+-\s+40m/, 'not on the last tax, owes 40m');
+    wb._taxTick(USER);
+    await wb._stateFor(USER).taxBoardChain;
+    assert.equal(boards.length, 1, 'only once');
+
+    // Second tax: plain `paid` covers only it, so the old debt stays.
+    dm('Boss', 'tax 50m 24hr');
+    dm('Bob', 'paid');
+    dm('Boss', 'confirm bob');
+    assert.equal(status('bob'), 'paid');
+    assert.equal(owed('bob'), 40e6, 'paid the new tax, still owes the old one');
+
+    // `paid all` covers the back tax; one confirm clears it.
+    whispers.length = 0;
+    dm('Bob', 'paid all');
+    assert.deepEqual(whispers.shift(), ['bob', 'Got it (40m). waiting for the IRS to confirm.']);
+    dm('Boss', 'confirm bob');
+    assert.equal(owed('bob'), 0);
+
+    // Sam misses this one; the admin sells his box instead.
+    dm('Boss', 'tax end');
+    dm('Boss', 'tax 5m 24hr');
+    expireTax(wb);
+    assert.equal(owed('sam'), 5e6);
+    dm('Boss', 'sold sam');
+    assert.equal(owed('sam'), 0);
+    assert.deepEqual(whispers.pop(), ['boss', 'Cleared back tax for Sam.']);
+    dm('Boss', 'sold sam');
+    assert.deepEqual(whispers.pop(), ['boss', 'Sam owes no back tax.']);
+  } finally {
+    wb.stopAll();
+    clearTaxes();
+  }
+});
+
+test('tax: presets start by name; the board table and owedFor', () => {
+  const { add, wb, dm } = taxFixture();
+  db.updateSettings(USER, { wall_enabled: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '', tax_log_discord_webhook: '', wall_discord_webhook: '' });
+  add('boss', { tax_admin: 1 });
+  add('bob', { tax: 1 });
+  try {
+    db.insertTaxPreset.run({ user_id: USER, name: 'Weekly Spawners', amount: 20e6, late_amount: 30e6, duration_ms: 48 * 3600e3 });
+    dm('Boss', 'tax weekly spawners');
+    const tax = db.currentTax.get(USER);
+    assert.deepEqual([tax.name, tax.amount, tax.late_amount], ['Weekly Spawners', 20e6, 30e6]);
+    assert.match(wb.taxBoardEmbed(USER).title, /\$20,000,000 per player \(Weekly Spawners\)/);
+  } finally {
+    wb.stopAll();
+    clearTaxes();
+  }
+
+  const table = formatTaxBoard([
+    { name: 'zed', status: 'paid', claimed: 0, owed: 0, grace: false },
+    { name: 'amy', status: '', claimed: 0, owed: 25e6, grace: true },
+    { name: 'bob', status: '', claimed: 65e6, owed: 40e6, grace: false },
+    { name: 'old', status: null, claimed: 0, owed: 1.5e6, grace: false },
+  ]);
+  const lines = table.split('\n').slice(1, -1);
+  assert.match(lines[0], /^Name\s+Status\s+Owed$/);
+  assert.deepEqual(lines.slice(1).map((l) => l.split(/\s{2,}/)), [
+    ['bob', 'pending 65m', '40m'], ['amy', 'unpaid', '25m*'], ['zed', 'confirmed', '0'], ['old', '-', '1.5m'],
+  ]);
+
+  const T = 1e12;
+  const due = (o) => ({ player: 'p', status: '', amount: 10, late_amount: 15, ended_at: T, ended_early: 0, ...o });
+  assert.deepEqual(owedFor([due({})], T + 1).get('p'), { owed: 10, grace: true, claimed: 0 });
+  assert.deepEqual(owedFor([due({})], T + 25 * 3600e3).get('p'), { owed: 15, grace: false, claimed: 0 });
+  assert.equal(owedFor([due({ ended_early: 1 })], T).get('p'), undefined);
+  assert.deepEqual(owedFor([due({ ended_at: 0, status: 'claimed' })], T).get('p'), { owed: 0, grace: false, claimed: 10 }, 'running tax: claimed, not debt');
 });
 
 test('tax: pending lists nicknames packed into one message; everything else uses the IGN', () => {
   clearWallTables();
-  db.clearTax.run(USER);
+  clearTaxes();
   db.updateSettings(USER, { wall_enabled: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, wall_msg_command: '/msg', tax_discord_webhook: '', tax_log_discord_webhook: '', wall_discord_webhook: '' });
   const add = (ign, label, tags = {}) => {
     const player = ign.toLowerCase();
@@ -2075,8 +2224,9 @@ test('tax: pending lists nicknames packed into one message; everything else uses
     dm('Boss', 'tax 5m 24hr');
     whispers.length = 0;
     dm('PugDog', 'paid');
-    assert.deepEqual(whispers.pop(), ['boss', 'PugDog paid? confirm PugDog / deny PugDog'], 'the admin ping uses the IGN');
-    for (const r of db.listWallPlayers.all(USER)) if (r.tax) db.setTaxStatus.run('claimed', USER, r.player);
+    assert.deepEqual(whispers.pop(), ['boss', 'PugDog paid 5m? confirm PugDog / deny PugDog'], 'the admin ping uses the IGN');
+    const taxId = db.currentTax.get(USER).id;
+    for (const r of db.listWallPlayers.all(USER)) if (r.tax) db.setDueStatus.run('claimed', taxId, r.player);
     whispers.length = 0;
     dm('Boss', 'pending');
     assert.equal(whispers.length, 1, `one message: ${whispers}`);
@@ -2088,11 +2238,11 @@ test('tax: pending lists nicknames packed into one message; everything else uses
 
     whispers.length = 0;
     dm('Boss', 'confirm Juan');
-    assert.equal(db.getWallPlayer.get(USER, 'xxuuaann1').tax_status, 'paid', 'confirm takes the nickname');
+    assert.equal(db.duesForTax.all(taxId).find((d) => d.player === 'xxuuaann1').status, 'paid', 'confirm takes the nickname');
     assert.deepEqual(whispers.pop(), ['boss', 'Confirmed xxuuaann1.'], 'but answers with the IGN');
   } finally {
     wb.stopAll();
-    db.clearTax.run(USER);
+    clearTaxes();
   }
 });
 
@@ -2309,7 +2459,7 @@ test('factionListEmbed: live list with recent activity; factionEmbeds: one pingi
 
 test('discord DMs: tax start DMs linked taxed players, other posts only to opted-in channels', () => {
   clearWallTables();
-  db.clearTax.run(USER);
+  clearTaxes();
   db.updateSettings(USER, { wall_enabled: 1, wall_require_verified: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '' , wall_discord_webhook: '' });
   const add = (player, tags) => {
     db.upsertWallPlayer.run({ user_id: USER, player, verified: 1, label: '', added_at: Date.now() });
@@ -2338,6 +2488,6 @@ test('discord DMs: tax start DMs linked taxed players, other posts only to opted
   } finally {
     if (prev === undefined) delete process.env.DISCORD_BOT_TOKEN; else process.env.DISCORD_BOT_TOKEN = prev;
     wb.stopAll();
-    db.clearTax.run(USER);
+    clearTaxes();
   }
 });

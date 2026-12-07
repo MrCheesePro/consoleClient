@@ -3,7 +3,8 @@ import {
   getSettings, getWallState, upsertWallState, incWallCheck, incRaidCheck,
   topWallCheckers, allWallCheckers,
   listWallPlayers, getWallPlayer, upsertWallPlayer, setDisplayName, missingDisplayNames, lastWallChecker, lastRaidChecker, linkPlayerUuid,
-  setTaxStatus, resetTaxStatuses, saveTax, setTaxReminderAt, clearTax, setPostedBans, DEFAULT_USER_ID,
+  currentTax, lastTax, insertTax, duesForTax, openDues, setDueStatus, endTaxRow, setTaxReminderAt, setTaxLateNoted,
+  taxesPastGrace, setTaxBoardMsg, listTaxPresets, getLeaderboard, setLeaderboardMsg, setPostedBans, DEFAULT_USER_ID,
   CHECK_DEFAULT, DISCORD_REMINDER_DEFAULT, DISCORD_RAID_DEFAULT,
   RAID_OUTPOST_REMINDER_DEFAULT, DISCORD_RAID_OUTPOST_DEFAULT, COMMAND_DEFAULTS,
 } from '../db/db.js';
@@ -43,6 +44,7 @@ export const DM_CHANNELS = {
   wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims',
 };
 const TAX_REMINDER_MS = 12 * HOUR_MS;  // how often a running tax re-pings whoever hasn't paid
+export const TAX_GRACE_MS = 24 * HOUR_MS; // after the due time: still the base amount, then the late amount
 const TAX_MIN_MS = 60 * 1000;
 const TAX_MAX_MS = 30 * 24 * HOUR_MS;
 
@@ -723,6 +725,71 @@ export function formatCheckBoard(rows, sort = 'total', limit = 25) {
     lines.push(`${String(i + 1).padStart(3)}  ${r.player.padEnd(w)}  ${n(r.checks)}  ${n(r.raid_checks)}  ${n(r.checks + r.raid_checks)}`);
   });
   return '```\n' + lines.join('\n') + '\n```';
+}
+
+/** "25m", "1.5m", "500k", "2b": short money for the tax board's columns and chat. */
+export function shortMoney(n) {
+  for (const [v, s] of [[1e9, 'b'], [1e6, 'm'], [1e3, 'k']]) if (n >= v) return `${+(n / v).toFixed(2)}${s}`;
+  return String(n);
+}
+
+/** What one unsettled due is worth now: the base amount, or the late amount once its 24h grace ran out. */
+export function dueValue(d, now = Date.now()) {
+  return d.ended_at && now >= d.ended_at + TAX_GRACE_MS ? d.late_amount : d.amount;
+}
+
+/**
+ * Per player, from openDues rows: { owed, grace, claimed }. `owed` is back tax: dues on taxes that
+ * reached their due time (an early end owes nothing), at dueValue. `grace` = some of it can still
+ * be paid at the base amount. `claimed` = what they said they paid and an admin hasn't confirmed,
+ * the running tax included.
+ */
+export function owedFor(dues, now = Date.now()) {
+  const out = new Map();
+  for (const d of dues) {
+    if (d.ended_early || (d.status !== '' && d.status !== 'claimed')) continue;
+    const p = out.get(d.player) || { owed: 0, grace: false, claimed: 0 };
+    const v = dueValue(d, now);
+    if (d.ended_at) {
+      p.owed += v;
+      if (now < d.ended_at + TAX_GRACE_MS) p.grace = true;
+    }
+    if (d.status === 'claimed') p.claimed += v;
+    out.set(d.player, p);
+  }
+  return out;
+}
+
+/**
+ * The tax board's table: Name | Status | Owed, in a code block so the columns line up. rows:
+ * { name, status ('' | 'claimed' | 'paid' | 'sold' | null = not on this tax), claimed, owed, grace }.
+ * Waiting on an admin first, then unpaid, then confirmed.
+ */
+export function formatTaxBoard(rows, limit = 60) {
+  if (!rows.length) return 'Nobody is on the tax list.';
+  const label = (r) => (r.claimed ? `pending ${shortMoney(r.claimed)}`
+    : { '': 'unpaid', paid: 'confirmed', sold: 'box sold' }[r.status] || '-');
+  const rank = (r) => (r.claimed ? 0 : r.status === '' ? 1 : r.status === 'paid' ? 2 : 3);
+  const sorted = [...rows].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  // ponytail: a 4096-char embed fits ~60 rows; past that the rest collapse into "+N more".
+  const cells = sorted.slice(0, limit).map((r) => [r.name, label(r), r.owed ? `${shortMoney(r.owed)}${r.grace ? '*' : ''}` : '0']);
+  const head = ['Name', 'Status', 'Owed'];
+  const w = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i].length)));
+  const line = (c) => `${c[0].padEnd(w[0])}  ${c[1].padEnd(w[1])}  ${c[2].padStart(w[2])}`;
+  const out = [line(head), ...cells.map(line)];
+  if (sorted.length > limit) out.push(`+${sorted.length - limit} more`);
+  return '```\n' + out.join('\n') + '\n```';
+}
+
+/** The /f top embed, shared by the live Discord message and the panel preview. */
+export function leaderboardEmbed(entries, footer = 'wallbot') {
+  const rows = entries.map((e) => {
+    const gain = e.gain === null || e.gain === undefined
+      ? ''
+      : ` (${e.gain >= 0 ? '+' : ''}${e.gain.toLocaleString('en-US')})`;
+    return `\`${String(e.rank).padStart(2, ' ')}.\` **${e.name}** — ${e.points.toLocaleString('en-US')}${gain}`;
+  });
+  return { color: COLOR_BOARD, title: 'Top Factions', description: rows.join('\n') || 'No entries yet.', footer: { text: footer } };
 }
 
 // name (lowercased) -> { uuid, at }. Misses are cached too ('' = Mojang has no such name, e.g. a
@@ -1406,19 +1473,31 @@ export default class WallBot {
 
   // ---- tax ----
   // The bot is an alt and can't receive /pay, so payment is claim + confirm: a player deposits to
-  // the main f bank, whispers `paid`, and a tax admin confirms it (in game or in the panel).
+  // the main f bank, whispers `paid` (or `paid all` to cover back tax too), and a tax admin
+  // confirms it (in game or in the panel). Every tax and every player's due on it is kept, so a
+  // missed tax stays owed after the next one starts (owedFor).
 
   _taxRow(userId) {
-    const row = getWallState.get(userId);
-    return row?.tax_due_at ? row : null;
+    return currentTax.get(userId) || null;
   }
 
+  /** Roster players tagged to pay tax. A new tax gives each of them a due. */
   _taxPlayers(userId) {
     return listWallPlayers.all(userId).filter((r) => r.tax);
   }
 
+  /** The dues of `tax`: its stored rows, or (a tax not started yet, for the preview) everyone taxed, unpaid. */
+  _taxDues(userId, tax) {
+    return tax?.id ? duesForTax.all(tax.id) : this._taxPlayers(userId).map((r) => ({ player: r.player, status: '' }));
+  }
+
   _shown(userId, row) {
     return row.display_name || this._stateFor(userId).displayNames.get(row.player) || row.player;
+  }
+
+  /** On the tax list, or still owes something from an earlier tax. */
+  _onTaxList(userId, row) {
+    return !!row && (!!row.tax || openDues.all(userId).some((d) => d.player === row.player));
   }
 
   /** `confirm <x>`: x is the IGN, or the nickname `pending` showed. Nicknames are unique (api.js). */
@@ -1426,19 +1505,37 @@ export default class WallBot {
     const key = normalizePlayer(arg);
     if (!key) return null;
     const direct = getWallPlayer.get(userId, key);
-    if (direct?.tax) return direct;
-    return this._taxPlayers(userId).find((r) => r.label.toLowerCase() === key) || null;
+    if (this._onTaxList(userId, direct)) return direct;
+    return listWallPlayers.all(userId).find((r) => r.label.toLowerCase() === key && this._onTaxList(userId, r)) || null;
+  }
+
+  /**
+   * Mark a player's unpaid dues as claimed and return their total. Plain `paid` covers the running
+   * tax, or the back tax when none is running; `all` covers both.
+   */
+  _claim(userId, player, all) {
+    const now = Date.now();
+    const tax = this._taxRow(userId);
+    let total = 0;
+    for (const d of openDues.all(userId)) {
+      if (d.player !== player || d.status !== '' || d.ended_early) continue;
+      const isCurrent = tax && d.tax_id === tax.id;
+      if (!isCurrent && !(d.ended_at && (all || !tax))) continue;
+      setDueStatus.run('claimed', d.tax_id, player);
+      total += dueValue(d, now);
+    }
+    return total;
   }
 
   _handleTax(userId, settings, player, message) {
     let cmd = null;
     let rest = null;
-    for (const name of ['tax', 'paid', 'pending', 'unpaid', 'confirm', 'deny']) {
+    for (const name of ['tax', 'paid', 'pending', 'unpaid', 'confirm', 'deny', 'sold']) {
       rest = matchCommand(settings[`cmd_${name}`] ?? COMMAND_DEFAULTS[`cmd_${name}`], message);
       if (rest !== null) { cmd = name; break; }
     }
     if (!cmd) return false;
-    const args = rest.split(/\s+/).filter((w) => /\w/.test(w));
+    let args = rest.split(/\s+/).filter((w) => /\w/.test(w));
     const me = getWallPlayer.get(userId, player);
     const admin = !!me?.tax_admin;
     const tax = this._taxRow(userId);
@@ -1446,37 +1543,60 @@ export default class WallBot {
     if (cmd === 'paid') {
       // `paid bob sam`: one deposit covering the sender plus named players. Every word must be a
       // taxed player, so "paid 5 for that" in a DM still isn't a tax claim.
+      const all = args[0]?.toLowerCase() === 'all';
+      if (all) args = args.slice(1);
       const others = args.map((a) => this._resolveTaxTarget(userId, a));
       if (others.some((r) => !r)) return false;
-      if (!tax) { this._whisper(userId, player, 'No tax is running.'); return true; }
-      if (!others.length) {
-        if (!me?.tax) { this._whisper(userId, player, "You're not on the tax list."); return true; }
-        if (me.tax_status === 'paid') { this._whisper(userId, player, 'You already paid this tax.'); return true; }
-        if (me.tax_status === 'claimed') { this._whisper(userId, player, 'Still waiting for the IRS to confirm.'); return true; }
+      const rows = [...new Map([...(this._onTaxList(userId, me) ? [me] : []), ...others].map((r) => [r.player, r])).values()];
+      if (!rows.length) {
+        this._whisper(userId, player, tax ? "You're not on the tax list." : 'No tax is running.');
+        return true;
       }
-      const rows = [...new Map([...(me?.tax ? [me] : []), ...others].map((r) => [r.player, r])).values()]
-        .filter((r) => r.tax_status === '');
-      if (!rows.length) { this._whisper(userId, player, 'They already paid or are waiting on confirmation.'); return true; }
-      for (const r of rows) setTaxStatus.run('claimed', userId, r.player);
+      let total = 0;
+      const names = [];
+      for (const r of rows) {
+        const amount = this._claim(userId, r.player, all);
+        if (amount) { total += amount; names.push(this._shown(userId, r)); }
+      }
+      if (!total) {
+        const mine = tax && duesForTax.all(tax.id).find((d) => d.player === player)?.status;
+        const solo = rows.length === 1 && rows[0].player === player;
+        this._whisper(userId, player, !solo ? 'They already paid or are waiting on confirmation.'
+          : mine === 'claimed' ? 'Still waiting for the IRS to confirm.'
+          : mine === 'paid' ? 'You already paid this tax.'
+          : tax ? 'Nothing to pay right now.' : 'No tax is running and you owe nothing.');
+        return true;
+      }
       const shown = this._shown(userId, me || { player });
-      const names = rows.map((r) => this._shown(userId, r));
-      const solo = names.length === 1 && rows[0].player === player;
-      this._whisper(userId, player, solo ? 'Got it. waiting for the IRS to confirm.' : `Got it: ${names.join(', ')}. waiting for the IRS to confirm.`);
-      this._taxLog(userId, settings, solo ? `${shown} is waiting on confirmation` : `${shown} paid for ${names.join(', ')}; waiting on confirmation`);
-      this._console(userId, solo ? `${shown} says they paid tax; waiting on confirmation.` : `${shown} says they paid tax for ${names.join(', ')}; waiting on confirmation.`);
+      const solo = names.length === 1 && rows[0].player === player && names[0] === shown;
+      this._whisper(userId, player, `Got it${solo ? '' : `: ${names.join(', ')}`} (${shortMoney(total)}). waiting for the IRS to confirm.`);
+      this._console(userId, solo
+        ? `${shown} says they paid ${formatMoney(total)} of tax; waiting on confirmation.`
+        : `${shown} says they paid ${formatMoney(total)} of tax for ${names.join(', ')}; waiting on confirmation.`);
       // Every tax admin hears about it, so a claim never waits on one offline admin.
-      const ask = solo ? `${shown} paid? confirm ${shown} / deny ${shown}` : `${shown} paid for ${names.join(' ')}? confirm ${names.join(' ')}`;
+      const ask = solo ? `${shown} paid ${shortMoney(total)}? confirm ${shown} / deny ${shown}`
+        : `${shown} paid ${shortMoney(total)} for ${names.join(' ')}? confirm ${names.join(' ')}`;
       for (const a of listWallPlayers.all(userId).filter((r) => r.tax_admin)) this._whisper(userId, a.player, ask);
+      this._taxBoard(userId);
       this.broadcast(userId);
       return true;
     }
 
     if (cmd === 'tax' && (!args.length || args[0].toLowerCase() === 'status')) {
-      if (!tax) { this._whisper(userId, player, 'No tax is running.'); return true; }
-      if (!me?.tax && !admin) return true;
-      const hours = Math.max(0, Math.ceil((tax.tax_due_at - Date.now()) / HOUR_MS));
-      const status = !me?.tax ? '' : ` You: ${me.tax_status === 'paid' ? 'paid' : me.tax_status === 'claimed' ? 'awaiting confirmation' : 'not paid'}.`;
-      this._whisper(userId, player, `Tax: ${formatMoney(tax.tax_amount)}, due in ${hours}h.${status}`);
+      const debt = owedFor(openDues.all(userId)).get(player);
+      if (!tax && !debt?.owed) { this._whisper(userId, player, 'No tax is running.'); return true; }
+      if (!this._onTaxList(userId, me) && !admin) return true;
+      const parts = [];
+      if (tax) {
+        const hours = Math.max(0, Math.ceil((tax.due_at - Date.now()) / HOUR_MS));
+        const mine = duesForTax.all(tax.id).find((d) => d.player === player)?.status;
+        parts.push(`Tax: ${formatMoney(tax.amount)}, due in ${hours}h.`);
+        if (mine !== undefined) parts.push(`You: ${mine === 'paid' ? 'paid' : mine === 'claimed' ? 'awaiting confirmation' : 'not paid'}.`);
+      } else {
+        parts.push('No tax is running.');
+      }
+      if (debt?.owed) parts.push(`Back tax: ${formatMoney(debt.owed)} (pay it, then say "paid all").`);
+      this._whisper(userId, player, parts.join(' '));
       return true;
     }
 
@@ -1489,11 +1609,15 @@ export default class WallBot {
     const sub = cmd === 'tax' ? args[0].toLowerCase() : cmd;
     if (sub === 'pending' || sub === 'unpaid') {
       // The one place nicknames show: these lists can run long. Everything else uses the IGN.
-      // `unpaid` is everyone not confirmed yet, claimed included, so it matches the overdue list.
+      // `unpaid` is everyone not confirmed on the running tax, claimed included, so it matches the overdue list.
       if (sub === 'unpaid' && !tax) { this._whisper(userId, player, 'No tax is running.'); return true; }
-      const waiting = this._taxPlayers(userId)
-        .filter((r) => (sub === 'pending' ? r.tax_status === 'claimed' : r.tax_status !== 'paid'))
-        .map((r) => r.label || this._shown(userId, r));
+      const keys = sub === 'pending'
+        ? [...new Set(openDues.all(userId).filter((d) => d.status === 'claimed').map((d) => d.player))]
+        : duesForTax.all(tax.id).filter((d) => d.status !== 'paid').map((d) => d.player);
+      const waiting = keys.map((k) => {
+        const r = getWallPlayer.get(userId, k) || { player: k, label: '' };
+        return r.label || this._shown(userId, r);
+      });
       if (!waiting.length) {
         this._whisper(userId, player, sub === 'pending' ? 'Nobody is waiting on confirmation.' : 'Everyone has paid.');
         return true;
@@ -1521,156 +1645,233 @@ export default class WallBot {
 
     if (cmd === 'tax') {
       if (tax) { this._whisper(userId, player, 'Error: Ongoing Tax'); return true; }
+      // `tax <preset name>`, or `tax <amount> <time> [late amount]`.
+      const preset = !parseTaxAmount(args[0])
+        && listTaxPresets.all(userId).find((p) => p.name.toLowerCase() === args.join(' ').toLowerCase());
+      if (preset) {
+        this._whisper(userId, player, `Starting tax collection (${preset.name}).`);
+        this.startTax(userId, preset.amount, preset.duration_ms, player, { late: preset.late_amount, name: preset.name });
+        return true;
+      }
       const amount = parseTaxAmount(args[0]);
-      const duration = parseTaxDuration(args.slice(1).join(''));
-      if (!amount || !duration) { this._whisper(userId, player, 'Usage: tax <amount> <time>, e.g. tax 5m 24hr'); return true; }
+      let rest = args.slice(1);
+      let late = amount;
+      const lateArg = rest.length > 1 ? parseTaxAmount(rest.at(-1)) : null;
+      if (lateArg && parseTaxDuration(rest.slice(0, -1).join(''))) { late = lateArg; rest = rest.slice(0, -1); }
+      const duration = parseTaxDuration(rest.join(''));
+      if (!amount || !duration) {
+        this._whisper(userId, player, 'Usage: tax <amount> <time> [late amount], e.g. tax 25m 24hr 40m');
+        return true;
+      }
       this._whisper(userId, player, 'Starting tax collection.');
-      this.startTax(userId, amount, duration, player);
+      this.startTax(userId, amount, duration, player, { late });
       return true;
     }
 
-    // confirm / deny <player> [player ...]
+    // confirm / deny / sold <player> [player ...]
     if (!args.length) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list>`); return true; }
+    const by = this._shown(userId, me);
     const done = [];
     for (const arg of args) {
       const row = this._resolveTaxTarget(userId, arg);
-      if (!row?.tax) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list> (${arg}?)`); continue; }
+      if (!row) { this._whisper(userId, player, `Usage: ${cmd} <player on the tax list> (${arg}?)`); continue; }
+      const name = this._shown(userId, row);
       // Every admin is told about a claim, so a second admin's confirm/deny usually lands after the
-      // first one settled it. Refuse those, or each admin re-logs (or flips) the same payment.
-      if (row.tax_status === 'paid') { this._whisper(userId, player, `${this._shown(userId, row)} is already confirmed.`); continue; }
-      if (cmd === 'deny' && row.tax_status !== 'claimed') { this._whisper(userId, player, `${this._shown(userId, row)} hasn't claimed a payment.`); continue; }
-      if (cmd === 'confirm') this.confirmTax(userId, row.player, this._shown(userId, me));
-      else this.denyTax(userId, row.player, this._shown(userId, me));
-      done.push(this._shown(userId, row));
+      // first one settled it. Those find nothing to do instead of re-logging (or flipping) it.
+      const n = cmd === 'confirm' ? this.confirmTax(userId, row.player, by)
+        : cmd === 'deny' ? this.denyTax(userId, row.player, by)
+        : this.soldBox(userId, row.player, by);
+      if (n) { done.push(name); continue; }
+      this._whisper(userId, player, cmd === 'confirm' ? `${name} has nothing to confirm.`
+        : cmd === 'deny' ? `${name} hasn't claimed a payment.` : `${name} owes no back tax.`);
     }
-    if (done.length) this._whisper(userId, player, `${cmd === 'confirm' ? 'Confirmed' : 'Denied'} ${done.join(', ')}.`);
+    if (done.length) {
+      this._whisper(userId, player, `${{ confirm: 'Confirmed', deny: 'Denied', sold: 'Cleared back tax for' }[cmd]} ${done.join(', ')}.`);
+    }
     return true;
   }
 
-  /** Start a tax. Returns false when one is already running. `by` is a player key or 'panel'. */
-  startTax(userId, amount, durationMs, by = 'panel') {
+  /**
+   * Start a tax. Returns false when one is already running. `by` is a player key or 'panel'.
+   * `late` is what each unpaid player owes once the 24h after the due time runs out.
+   */
+  startTax(userId, amount, durationMs, by = 'panel', { late = amount, name = '' } = {}) {
     if (this._taxRow(userId)) {
       this._error(userId, 'Error: Ongoing Tax');
       return false;
     }
     const now = Date.now();
-    resetTaxStatuses.run(userId); // a new tax puts everyone back to not paid
-    saveTax.run({
-      user_id: userId, tax_amount: amount, tax_started_at: now, tax_due_at: now + durationMs,
-      tax_last_reminder_at: now, tax_started_by: by,
-    });
+    insertTax({
+      user_id: userId, name, amount, late_amount: late || amount, started_at: now, due_at: now + durationMs,
+      last_reminder_at: now, started_by: by,
+    }, this._taxPlayers(userId).map((r) => r.player));
     const tax = this._taxRow(userId);
     const starter = by === 'panel' ? 'the panel' : (this._stateFor(userId).displayNames.get(by) || by);
     this._console(userId, `Tax of ${formatMoney(amount)} started by ${starter}, due in ${formatDuration(durationMs)}.`);
     this._postTax(userId, tax, 'start', this._taxPlayers(userId), `Started by ${starter}`);
+    this._taxBoard(userId, { fresh: true }); // each tax gets its own board; the last one stays as the record
     this.broadcast(userId);
     return true;
   }
 
+  /** End the running tax early. Nobody owes it afterwards. */
   endTax(userId, by = 'the panel') {
     const tax = this._taxRow(userId);
     if (!tax) return;
-    clearTax.run(userId);
+    endTaxRow.run(Date.now(), 1, tax.id);
     this._console(userId, `Tax ended early by ${by}.`);
     this._postTax(userId, tax, 'end', [], `Ended early by ${by}`);
+    this._taxBoard(userId);
     this.broadcast(userId);
   }
 
+  /**
+   * Confirm what a player claimed. With no claim, confirms the running tax, or else their back
+   * tax (an admin who saw the deposit). Returns the amount confirmed, 0 when there was nothing.
+   */
   confirmTax(userId, player, by = 'panel') {
-    const row = getWallPlayer.get(userId, normalizePlayer(player));
-    if (!row?.tax || row.tax_status === 'paid') return; // already settled: don't log it twice
-    setTaxStatus.run('paid', userId, row.player);
-    const shown = this._shown(userId, row);
-    this._whisper(userId, row.player, 'Your tax payment was confirmed.');
-    this._taxLog(userId, getSettings.get(userId), `${shown}'s payment accepted by ${by}`);
-    this._console(userId, `${shown}'s tax payment accepted by ${by}.`);
+    const key = normalizePlayer(player);
+    const now = Date.now();
+    const tax = this._taxRow(userId);
+    const mine = openDues.all(userId).filter((d) => d.player === key && !d.ended_early);
+    let pick = mine.filter((d) => d.status === 'claimed');
+    if (!pick.length) pick = mine.filter((d) => tax && d.tax_id === tax.id);
+    if (!pick.length) pick = mine.filter((d) => d.ended_at);
+    if (!pick.length) return 0;
+    let total = 0;
+    for (const d of pick) { setDueStatus.run('paid', d.tax_id, key); total += dueValue(d, now); }
+    const shown = this._shown(userId, getWallPlayer.get(userId, key) || { player: key });
+    this._whisper(userId, key, 'Your tax payment was confirmed.');
+    this._console(userId, `${shown}'s tax payment of ${formatMoney(total)} accepted by ${by}.`);
+    this._taxBoard(userId);
     this.broadcast(userId);
+    return total;
   }
 
+  /** Send a player's claims back to unpaid. Returns how many dues that was. */
   denyTax(userId, player, by = 'panel') {
-    const row = getWallPlayer.get(userId, normalizePlayer(player));
-    if (!row?.tax || row.tax_status !== 'claimed') return; // nothing to deny (or already confirmed)
-    setTaxStatus.run('', userId, row.player);
-    const shown = this._shown(userId, row);
-    this._whisper(userId, row.player, 'Your tax payment wasn\'t confirmed. Pay and message me "paid" again.');
-    this._taxLog(userId, getSettings.get(userId), `${shown}'s payment denied by ${by}`);
+    const key = normalizePlayer(player);
+    const claimed = openDues.all(userId).filter((d) => d.player === key && d.status === 'claimed');
+    if (!claimed.length) return 0;
+    for (const d of claimed) setDueStatus.run('', d.tax_id, key);
+    const shown = this._shown(userId, getWallPlayer.get(userId, key) || { player: key });
+    this._whisper(userId, key, 'Your tax payment wasn\'t confirmed. Pay and message me "paid" again.');
     this._console(userId, `${shown}'s tax payment denied by ${by}.`);
+    this._taxBoard(userId);
     this.broadcast(userId);
+    return claimed.length;
   }
 
-  // Every tick, whether or not wall checks are running: 12h reminders, then the overdue post at due.
+  /** Their box was sold to cover it: wipe a player's back tax. Returns the amount cleared. */
+  soldBox(userId, player, by = 'panel') {
+    const key = normalizePlayer(player);
+    const now = Date.now();
+    const past = openDues.all(userId).filter((d) => d.player === key && d.ended_at && !d.ended_early);
+    if (!past.length) return 0;
+    let total = 0;
+    for (const d of past) { setDueStatus.run('sold', d.tax_id, key); total += dueValue(d, now); }
+    const shown = this._shown(userId, getWallPlayer.get(userId, key) || { player: key });
+    this._console(userId, `${shown}'s box sold by ${by}: ${formatMoney(total)} of back tax cleared.`);
+    this._taxBoard(userId);
+    this.broadcast(userId);
+    return total;
+  }
+
+  // Every tick, whether or not wall checks are running: 12h reminders, the overdue post at due, and
+  // one board redraw when a missed tax's 24h grace runs out (its debt becomes the late amount).
   _taxTick(userId) {
+    const now = Date.now();
+    const graced = taxesPastGrace.all(userId, now - TAX_GRACE_MS);
+    for (const t of graced) setTaxLateNoted.run(t.id);
+    if (graced.length) { this._taxBoard(userId); this.broadcast(userId); }
     const tax = this._taxRow(userId);
     if (!tax) return;
-    const now = Date.now();
-    if (now >= tax.tax_due_at) {
-      clearTax.run(userId);
-      const owing = this._taxPlayers(userId).filter((r) => r.tax_status !== 'paid');
-      this._console(userId, `Tax is due. ${owing.length} player${owing.length === 1 ? '' : 's'} didn't pay.`);
+    if (now >= tax.due_at) {
+      endTaxRow.run(now, 0, tax.id);
+      const unpaid = new Set(duesForTax.all(tax.id).filter((d) => d.status !== 'paid').map((d) => d.player));
+      const owing = listWallPlayers.all(userId).filter((r) => unpaid.has(r.player));
+      this._console(userId, `Tax is due. ${unpaid.size} player${unpaid.size === 1 ? '' : 's'} didn't pay.`);
       this._postTax(userId, tax, 'overdue', owing);
+      this._taxBoard(userId);
       this.broadcast(userId);
       return;
     }
-    if (now - tax.tax_last_reminder_at < TAX_REMINDER_MS) return;
-    setTaxReminderAt.run(now, userId);
-    this._postTax(userId, tax, 'reminder', this._taxPlayers(userId).filter((r) => r.tax_status === ''));
+    if (now - tax.last_reminder_at < TAX_REMINDER_MS) return;
+    setTaxReminderAt.run(now, tax.id);
+    const unpaid = new Set(duesForTax.all(tax.id).filter((d) => d.status === '').map((d) => d.player));
+    this._postTax(userId, tax, 'reminder', listWallPlayers.all(userId).filter((r) => unpaid.has(r.player)));
   }
 
-  /** Announcement in the tax channel. `ping` is the roster rows to @mention by Discord ID. */
-  _postTax(userId, tax, kind, ping, footer = '') {
-    const settings = getSettings.get(userId);
-    const webhook = settings?.tax_discord_webhook || settings?.wall_discord_webhook;
-    const all = this._taxPlayers(userId);
-    const names = (rows) => rows.map((r) => this._shown(userId, r)).join(', ') || 'nobody';
-    const due = Math.floor(tax.tax_due_at / 1000);
-    const hoursLeft = Math.max(0, Math.ceil((tax.tax_due_at - Date.now()) / HOUR_MS));
-    const paid = all.filter((r) => r.tax_status === 'paid').length;
-    const claimed = all.filter((r) => r.tax_status === 'claimed');
+  /**
+   * A tax ping post: { embed, ids }. `ping` is the roster rows to @mention by Discord ID. Shared
+   * with the panel preview (GET /api/tax/preview), so the preview is the real thing.
+   */
+  taxPingEmbed(userId, tax, kind, ping, footer = '') {
+    const statuses = this._taxDues(userId, tax);
+    const roster = new Map(listWallPlayers.all(userId).map((r) => [r.player, r]));
+    const shown = (p) => this._shown(userId, roster.get(p) || { player: p });
+    const names = (rows) => rows.map((r) => shown(r.player)).join(', ') || 'nobody';
+    const due = Math.floor(tax.due_at / 1000);
+    const graceEnd = Math.floor((tax.due_at + TAX_GRACE_MS) / 1000);
+    const hoursLeft = Math.max(0, Math.ceil((tax.due_at - Date.now()) / HOUR_MS));
+    const paid = statuses.filter((d) => d.status === 'paid').length;
+    const claimed = statuses.filter((d) => d.status === 'claimed');
     const unlinked = ping.filter((r) => !r.discord_id);
     const howTo = 'Deposit to the f bank, then `/msg ' + this._botName(userId) + ' paid`.';
+    const lateLine = tax.late_amount !== tax.amount ? `\nUnpaid 24h after the due time, it becomes **${formatMoney(tax.late_amount)}**.` : '';
     const embed = {
       start: {
         title: '💰 Tax collection started',
-        description: `Everyone on the tax list owes **${formatMoney(tax.tax_amount)}**.\nDue <t:${due}:F> (<t:${due}:R>).\n${howTo}`,
-        fields: [{ name: 'Taxed', value: names(all) }],
+        description: `Everyone on the tax list owes **${formatMoney(tax.amount)}**.\nDue <t:${due}:F> (<t:${due}:R>).${lateLine}\n${howTo}`,
+        fields: [{ name: 'Taxed', value: names(statuses) }],
       },
       reminder: {
         title: `⏰ Tax reminder: ${hoursLeft}h left`,
-        description: `**${formatMoney(tax.tax_amount)}** due <t:${due}:R>.\n${howTo}`,
+        description: `**${formatMoney(tax.amount)}** due <t:${due}:R>.${lateLine}\n${howTo}`,
         fields: [
           { name: 'Not paid', value: names(ping) },
           ...(claimed.length ? [{ name: 'Awaiting confirmation', value: names(claimed) }] : []),
-          { name: 'Paid', value: `${paid}/${all.length}`, inline: true },
+          { name: 'Paid', value: `${paid}/${statuses.length}`, inline: true },
         ],
       },
       overdue: {
         title: '🚨 Tax overdue',
-        description: `The ${formatMoney(tax.tax_amount)} tax was due <t:${due}:R>.`,
+        description: `The ${formatMoney(tax.amount)} tax was due <t:${due}:R>. It can still be paid until <t:${graceEnd}:R>`
+          + (tax.late_amount !== tax.amount ? `, then it's **${formatMoney(tax.late_amount)}**.` : '.'),
         fields: [
           { name: 'Did not pay', value: names(ping) },
-          { name: 'Paid', value: `${paid}/${all.length}`, inline: true },
+          { name: 'Paid', value: `${paid}/${statuses.length}`, inline: true },
         ],
       },
       end: {
         title: 'Tax ended',
-        description: `The ${formatMoney(tax.tax_amount)} tax was ended early. ${paid}/${all.length} paid.`,
+        description: `The ${formatMoney(tax.amount)} tax was ended early. ${paid}/${statuses.length} paid. Nobody owes it.`,
       },
     }[kind];
     if (unlinked.length && kind !== 'end') embed.fields.push({ name: 'No Discord linked', value: names(unlinked) });
     if (footer) embed.footer = { text: footer };
-    const ids = ping.map((r) => r.discord_id).filter(Boolean);
-    if (webhook) this._postDiscord(userId, webhook, '', { color: COLOR_TAX, ...embed }, null, ids);
+    return { embed: { color: COLOR_TAX, ...embed }, ids: ping.map((r) => r.discord_id).filter(Boolean), howTo };
+  }
+
+  /** Announcement in the tax channel, plus a DM to each pinged player with a Discord ID. */
+  _postTax(userId, tax, kind, ping, footer = '') {
+    const settings = getSettings.get(userId);
+    const webhook = settings?.tax_discord_webhook || settings?.wall_discord_webhook;
+    const { embed, ids, howTo } = this.taxPingEmbed(userId, tax, kind, ping, footer);
+    if (webhook) this._postDiscord(userId, webhook, '', embed, null, ids);
     this._dmTax(userId, tax, kind, ping, howTo);
   }
 
   /** The private side of a tax post: each pinged player with a Discord ID gets their own DM. */
   _dmTax(userId, tax, kind, rows, howTo) {
-    const due = Math.floor(tax.tax_due_at / 1000);
-    const amount = `**${formatMoney(tax.tax_amount)}**`;
+    const due = Math.floor(tax.due_at / 1000);
+    const graceEnd = Math.floor((tax.due_at + TAX_GRACE_MS) / 1000);
+    const amount = `**${formatMoney(tax.amount)}**`;
+    const late = tax.late_amount !== tax.amount ? `, after that it's **${formatMoney(tax.late_amount)}**` : '';
     const description = {
       start: `You owe ${amount} in faction tax, due <t:${due}:F> (<t:${due}:R>).\n${howTo}`,
       reminder: `Reminder: you still owe ${amount} in faction tax, due <t:${due}:R>.\n${howTo}`,
-      overdue: `You didn't pay the ${amount} faction tax that was due <t:${due}:R>. Pay it now and tell a tax admin.`,
+      overdue: `You didn't pay the ${amount} faction tax that was due <t:${due}:R>. You can still pay it until <t:${graceEnd}:R>${late}. Pay it and message the bot "paid".`,
     }[kind];
     if (!description) return;
     for (const r of rows) {
@@ -1678,11 +1879,119 @@ export default class WallBot {
     }
   }
 
-  /** One plain code-block line in the #tax log channel. No embed, no pings. */
-  _taxLog(userId, settings, line) {
-    const webhook = settings?.tax_log_discord_webhook || settings?.tax_discord_webhook || settings?.wall_discord_webhook;
-    if (!webhook) return;
-    this._postDiscord(userId, webhook, '```\n' + line.replace(/`/g, "'") + '\n```');
+  /**
+   * The live tax board: every player on the running (or last) tax plus anyone owing back tax, with
+   * their status and debt. `tax` overrides which tax it shows (the panel previews one not started yet).
+   */
+  taxBoardEmbed(userId, tax = this._taxRow(userId) || lastTax.get(userId), now = Date.now()) {
+    const roster = new Map(listWallPlayers.all(userId).map((r) => [r.player, r]));
+    const debt = owedFor(openDues.all(userId), now);
+    const statuses = new Map(tax ? this._taxDues(userId, tax).map((d) => [d.player, d.status]) : []);
+    // An early-ended tax is called off: nobody is "unpaid" on it.
+    const shownStatus = (p) => (!statuses.has(p) ? null : tax.ended_early && statuses.get(p) !== 'paid' ? null : statuses.get(p));
+    const rows = [...new Set([...statuses.keys(), ...debt.keys()])]
+      .filter((p) => statuses.has(p) || debt.get(p).owed || debt.get(p).claimed)
+      .map((p) => {
+        const d = debt.get(p) || {};
+        return {
+          name: this._shown(userId, roster.get(p) || { player: p }),
+          status: shownStatus(p), claimed: d.claimed || 0, owed: d.owed || 0, grace: !!d.grace,
+        };
+      });
+    const totalOwed = rows.reduce((n, r) => n + r.owed, 0);
+    const lines = [];
+    let title = '💰 Tax board';
+    if (tax) {
+      const live = !tax.ended_at;
+      const t = (ms, f) => `<t:${Math.floor(ms / 1000)}:${f}>`;
+      title = `${live ? '💰 Tax' : 'Tax ended'}: ${formatMoney(tax.amount)} per player${tax.name ? ` (${tax.name})` : ''}`;
+      if (live) lines.push(`Due ${t(tax.due_at, 'F')} (${t(tax.due_at, 'R')})`);
+      else if (tax.ended_early) lines.push(`Ended early ${t(tax.ended_at, 'R')}. Nobody owes this one.`);
+      else lines.push(`Was due ${t(tax.due_at, 'R')}. Unpaid players can still pay ${formatMoney(tax.amount)} until ${t(tax.ended_at + TAX_GRACE_MS, 'R')}.`);
+      if (tax.late_amount !== tax.amount && !tax.ended_early) lines.push(`Late amount (24h after the due time): **${formatMoney(tax.late_amount)}**`);
+      const paid = [...statuses.values()].filter((s) => s === 'paid').length;
+      lines.push(`Paid: **${paid}/${statuses.size}**`);
+      lines.push('Deposit to the f bank, then `/msg ' + this._botName(userId) + ' paid` (`paid all` to also clear back tax).');
+    } else {
+      lines.push('No tax has been started yet.');
+    }
+    return {
+      color: COLOR_TAX,
+      title,
+      description: `${lines.join('\n')}\n${formatTaxBoard(rows)}`,
+      footer: { text: totalOwed ? `Back tax owed: ${formatMoney(totalOwed)} total · * = still in the 24h grace` : 'No back tax owed' },
+    };
+  }
+
+  /**
+   * Every tax post for the panel's Discord preview: { board, pings: [{ kind, embed, mentions }] }.
+   * `draft` ({ amount, duration, late, name }) previews a tax that hasn't started; else the real one.
+   * Never posts.
+   */
+  taxPreview(userId, draft = null) {
+    const now = Date.now();
+    const real = this._taxRow(userId) || lastTax.get(userId);
+    const sample = { amount: 25e6, duration: 24 * HOUR_MS, late: 40e6, name: '' };
+    const d = draft || (real ? null : sample);
+    const tax = d
+      ? { id: null, name: d.name, amount: d.amount, late_amount: d.late, due_at: now + d.duration, ended_at: 0, ended_early: 0 }
+      : { ...real, ended_at: 0, ended_early: 0 }; // the ping posts as they'd read while it runs
+    const taxed = this._taxPlayers(userId);
+    const status = new Map(this._taxDues(userId, tax).map((x) => [x.player, x.status]));
+    const ping = { start: taxed, reminder: taxed.filter((r) => !status.get(r.player)), overdue: taxed.filter((r) => status.get(r.player) !== 'paid') };
+    const mentions = (rows) => rows.filter((r) => r.discord_id).map((r) => this._shown(userId, r));
+    return {
+      draft: !!d,
+      board: this.taxBoardEmbed(userId, d ? tax : real, now),
+      pings: ['start', 'reminder', 'overdue'].map((kind) => ({
+        kind, embed: this.taxPingEmbed(userId, tax, kind, ping[kind], kind === 'start' ? 'Started by the panel' : '').embed,
+        mentions: mentions(ping[kind]),
+      })),
+    };
+  }
+
+  /**
+   * Post or edit the live tax board. `fresh` starts a new message (a new tax); otherwise the last
+   * one is edited. Updates run one at a time per user so a quick claim can't edit a board that's
+   * still being posted.
+   */
+  _taxBoard(userId, { fresh = false } = {}) {
+    const state = this._stateFor(userId);
+    state.taxBoardChain = (state.taxBoardChain || Promise.resolve()).then(async () => {
+      const settings = getSettings.get(userId);
+      const webhook = settings?.tax_log_discord_webhook || settings?.tax_discord_webhook || settings?.wall_discord_webhook;
+      if (!webhook) return;
+      const prev = fresh ? '' : getWallState.get(userId)?.tax_board_msg || '';
+      const id = await this._upsertDiscord(userId, webhook, this.taxBoardEmbed(userId), prev, 'Tax board');
+      if (id && id !== prev) setTaxBoardMsg.run(userId, id);
+    }).catch((e) => this._error(userId, `Tax board: ${e.message}`));
+    return state.taxBoardChain;
+  }
+
+  /**
+   * One live Discord message: edit `msgId` in place, or post a new one when there's none or it was
+   * deleted (404). Any other failure keeps the id, so the next update edits instead of piling up
+   * duplicates. Returns the id to keep. Used by faction watch, /f top and the tax board.
+   */
+  async _upsertDiscord(userId, webhook, embed, msgId, label = 'Discord') {
+    const body = JSON.stringify({ embeds: [{ timestamp: new Date().toISOString(), ...embed }], allowed_mentions: { parse: [] } });
+    try {
+      if (msgId) {
+        const url = new URL(webhook);
+        url.pathname += `/messages/${msgId}`;
+        const res = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+        if (res.ok) return msgId;
+        if (res.status !== 404) throw new Error(`HTTP ${res.status}`);
+      }
+      const url = new URL(webhook);
+      url.searchParams.set('wait', 'true');
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()).id;
+    } catch (e) {
+      this._error(userId, `${label}: Discord update failed: ${e.message}`);
+      return msgId;
+    }
   }
 
   _handleRaidTriggers(userId, settings, player, message) {
@@ -2278,27 +2587,18 @@ export default class WallBot {
    * hourly refresh is that nobody has to read the board in chat, so echoing ten lines back into
    * Minecraft would be the opposite of useful (and a fast route to a spam mute).
    */
-  postLeaderboard(userId, entries) {
+  async postLeaderboard(userId, entries) {
     if (!entries?.length) return;
     const settings = getSettings.get(userId);
     const useBoard = settings?.leaderboard_to_discord && settings.leaderboard_discord_webhook;
     const webhook = useBoard ? settings.leaderboard_discord_webhook : settings?.wall_discord_webhook;
     const enabled = useBoard || settings?.wall_to_discord;
     if (!enabled || !webhook) return;
-
-    const rows = entries.map((e) => {
-      const gain = e.gain === null || e.gain === undefined
-        ? ''
-        : ` (${e.gain >= 0 ? '+' : ''}${e.gain.toLocaleString('en-US')})`;
-      return `\`${String(e.rank).padStart(2, ' ')}.\` **${e.name}** — ${e.points.toLocaleString('en-US')}${gain}`;
-    });
-
-    this._postDiscord(userId, webhook, '', {
-      color: COLOR_BOARD,
-      title: 'Top Factions',
-      description: rows.join('\n'),
-      footer: { text: this.resolveSession(userId)?.account?.username || 'wallbot' },
-    });
+    // One live message, edited every refresh (a changed webhook 404s the edit and posts afresh).
+    const prev = getLeaderboard.get(userId)?.msg_id || '';
+    const footer = this.resolveSession(userId)?.account?.username || 'wallbot';
+    const id = await this._upsertDiscord(userId, webhook, leaderboardEmbed(entries, footer), prev, 'Leaderboard');
+    if (id && id !== prev) setLeaderboardMsg.run(id, userId);
   }
 
   /** Private reply to one player. Never leaves Minecraft — codes and refusals aren't for Discord. */
@@ -2437,11 +2737,28 @@ export default class WallBot {
       raidOutpostState: state.raidOutpostState,
       lastRaidCheckAt: state.lastRaidCheckAt,
       top: topWallCheckers.all(userId),
-      roster: listWallPlayers.all(userId),
-      tax: (({ tax_amount: amount, tax_started_at: startedAt, tax_due_at: dueAt, tax_started_by: startedBy } = {}) => (
-        dueAt ? { amount, startedAt, dueAt, startedBy } : null))(this._taxRow(userId) || {}),
+      roster: this._taxRoster(userId),
+      tax: (({ id, name, amount, late_amount: lateAmount, started_at: startedAt, due_at: dueAt, started_by: startedBy } = {}) => (
+        id ? { id, name, amount, lateAmount, startedAt, dueAt, startedBy } : null))(this._taxRow(userId) || {}),
       accountOnline: !!this.resolveSession(userId),
     };
+  }
+
+  /**
+   * The roster with each player's tax standing: tax_status on the running tax (null = not on it),
+   * owed back tax (owed_grace = some still payable at the base amount) and claimed = awaiting an admin.
+   */
+  _taxRoster(userId) {
+    const tax = this._taxRow(userId);
+    const debt = owedFor(openDues.all(userId));
+    const statuses = new Map(tax ? duesForTax.all(tax.id).map((d) => [d.player, d.status]) : []);
+    return listWallPlayers.all(userId).map((r) => {
+      const d = debt.get(r.player) || {};
+      return {
+        ...r, tax_status: statuses.has(r.player) ? statuses.get(r.player) : null,
+        owed: d.owed || 0, owed_grace: !!d.grace, claimed: d.claimed || 0,
+      };
+    });
   }
 
   broadcast(userId) {

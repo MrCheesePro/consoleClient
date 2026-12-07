@@ -8,10 +8,14 @@ import {
   getAccountById, getSettings, updateSettings,
   getWallState, allWallCheckers, listWallPlayers, upsertWallPlayer, deleteWallPlayer, getWallPlayer, updateWallPlayerTax,
   resetWallStats, setDisplayName,
-  listReports, listChatDays, chatForDay, searchChat,
+  listReports, listChatDays, chatForDay, searchChat, getLeaderboard,
+  listTaxPresets, insertTaxPreset, deleteTaxPreset, listTaxUpgrades, insertTaxUpgrade, deleteTaxUpgrade,
 } from './db/db.js';
 import { authenticateMicrosoft } from './auth/mcAuth.js';
-import { normalizePlayer, mojangName, DM_CHANNELS, parseMatchQuery, MINOR_RE, buildMatchProfile } from './bots/WallBot.js';
+import {
+  normalizePlayer, mojangName, DM_CHANNELS, parseMatchQuery, MINOR_RE, buildMatchProfile,
+  parseTaxAmount, parseTaxDuration, leaderboardEmbed,
+} from './bots/WallBot.js';
 import { factionPreview } from './bots/factionWatch.js';
 
 const BOOL_KEYS = new Set([
@@ -209,7 +213,7 @@ export function createApiRouter({ botManager, emitToUser }) {
   });
 
   router.get('/wall/players', (req, res) => {
-    res.json(listWallPlayers.all(req.session.userId));
+    res.json(botManager.wallSnapshot(req.session.userId).roster);
   });
 
   router.post('/wall/players', (req, res) => {
@@ -228,7 +232,7 @@ export function createApiRouter({ botManager, emitToUser }) {
       added_at: Date.now(),
     });
     botManager.wallBroadcast(userId);
-    res.status(201).json(listWallPlayers.all(userId));
+    res.status(201).json(botManager.wallSnapshot(userId).roster);
     // Real capitalization arrives a moment later; the broadcast refreshes the panel.
     mojangName(player).then((real) => {
       if (real && setDisplayName(real, userId, player)) botManager.wallBroadcast(userId);
@@ -268,14 +272,14 @@ export function createApiRouter({ botManager, emitToUser }) {
         : row.dm_channels,
     });
     botManager.wallBroadcast(userId);
-    res.json(listWallPlayers.all(userId));
+    res.json(botManager.wallSnapshot(userId).roster); // with each player's tax standing
   });
 
   router.delete('/wall/players/:player', (req, res) => {
     const userId = req.session.userId;
     deleteWallPlayer.run(userId, normalizePlayer(req.params.player));
     botManager.wallBroadcast(userId);
-    res.json(listWallPlayers.all(userId));
+    res.json(botManager.wallSnapshot(userId).roster); // with each player's tax standing
   });
 
   // A sample "find me" card for the Matches view. Same parser and minor filter as the bot; never posts.
@@ -283,6 +287,64 @@ export function createApiRouter({ botManager, emitToUser }) {
   router.get('/fwatch/preview', (req, res) => {
     const name = String(req.query.name || '').trim().slice(0, 32) || 'Silence';
     res.json(factionPreview(name));
+  });
+
+  // ---- Tax presets and the split calculator's upgrade list (CRUD, so REST) ----
+  router.get('/tax/presets', (req, res) => res.json(listTaxPresets.all(req.session.userId)));
+  router.post('/tax/presets', (req, res) => {
+    const userId = req.session.userId;
+    const b = req.body || {};
+    const name = String(b.name || '').trim().slice(0, 40);
+    const amount = parseTaxAmount(b.amount);
+    const duration = parseTaxDuration(b.duration);
+    const late = String(b.lateAmount ?? '').trim() ? parseTaxAmount(b.lateAmount) : amount;
+    if (!name || !amount || !duration || !late) {
+      return res.status(400).json({ error: 'A preset needs a name, an amount like 25m, a time like 24h, and a late amount like 40m (or blank).' });
+    }
+    if (listTaxPresets.all(userId).some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+      return res.status(409).json({ error: `There's already a preset called "${name}".` });
+    }
+    insertTaxPreset.run({ user_id: userId, name, amount, late_amount: late, duration_ms: duration });
+    res.status(201).json(listTaxPresets.all(userId));
+  });
+  router.delete('/tax/presets/:id', (req, res) => {
+    deleteTaxPreset.run(req.session.userId, Number(req.params.id));
+    res.json(listTaxPresets.all(req.session.userId));
+  });
+  router.get('/tax/upgrades', (req, res) => res.json(listTaxUpgrades.all(req.session.userId)));
+  router.post('/tax/upgrades', (req, res) => {
+    const userId = req.session.userId;
+    const name = String(req.body?.name || '').trim().slice(0, 40);
+    const cost = parseTaxAmount(req.body?.cost);
+    if (!name || !cost) return res.status(400).json({ error: 'An upgrade needs a name and a cost like 20m.' });
+    insertTaxUpgrade.run({ user_id: userId, name, cost });
+    res.status(201).json(listTaxUpgrades.all(userId));
+  });
+  router.delete('/tax/upgrades/:id', (req, res) => {
+    deleteTaxUpgrade.run(req.session.userId, Number(req.params.id));
+    res.json(listTaxUpgrades.all(req.session.userId));
+  });
+
+  // What the tax posts look like, built by the same WallBot methods that post them. With amount and
+  // duration it previews a tax that hasn't been started; otherwise the live board as it is now.
+  router.get('/tax/preview', (req, res) => {
+    const userId = req.session.userId;
+    const q = req.query;
+    let draft = null;
+    if (q.amount) {
+      const amount = parseTaxAmount(q.amount);
+      const duration = parseTaxDuration(q.duration);
+      if (!amount || !duration) return res.status(400).json({ error: 'Enter an amount like 25m and a time like 24h.' });
+      draft = { amount, duration, late: String(q.late || '').trim() ? parseTaxAmount(q.late) || amount : amount, name: String(q.name || '').slice(0, 40) };
+    }
+    res.json(botManager.wallBot.taxPreview(userId, draft));
+  });
+
+  // The /f top message, from the last parsed board.
+  router.get('/leaderboard/preview', (req, res) => {
+    const row = getLeaderboard.get(req.session.userId);
+    const entries = row ? JSON.parse(row.entries) : [];
+    res.json({ embed: leaderboardEmbed(entries, 'wallbot'), updatedAt: row?.updated_at || 0 });
   });
 
   router.get('/match/preview', (req, res) => {

@@ -159,7 +159,7 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   the score label is any word before `Points`, so `/f top` ("Faction Points") and `/f base`
   ("Base Points") both parse. Pinning it to one wording is what silently broke it before — the
   regression cases in `test/wallbot.test.js` carry verbatim server output.
-- `WallBot#postLeaderboard` is **Discord-only** on purpose. Never route the board through `_send`;
+- `WallBot#postLeaderboard` is **Discord-only** on purpose, and edits one live message (see Live Discord messages). Never route the board through `_send`;
   ten lines into Minecraft chat is a spam mute.
 - `wall_stats` splits `checks` (wall) from `raid_checks` (**Raid Outpost** checks). A wall check
   moves only `checks`/`last_check`/`lastCheckAt`; a raid check moves only `raid_checks`/
@@ -237,22 +237,44 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   card from `GET /api/match/preview` (same `parseMatchQuery`/`MINOR_RE`/`buildMatchProfile` as the bot,
   never posts). Never scrape, link or picture real people — that was asked for and refused on purpose.
 - **Tax**: roster players tagged `tax` (payers) / `tax_admin` (collectors), with `discord_id` for
-  pings, all columns on `wall_players` so a UUID rename carries them. The running tax lives in
-  `wall_state` (`tax_due_at = 0` = none). Admins whisper `tax 5m 24hr` (`Error: Ongoing Tax` if one runs),
-  `pending`, `unpaid` (everyone not `paid`), `confirm|deny <name>`, `tax end`; the panel does the same over WS (`taxStart/End/Confirm/Deny`).
-  The bot is an alt and **can't receive /pay**, so payment is claim + confirm: `paid` sets `tax_status`
-  `claimed` and whispers every tax admin; only an admin sets `paid`. `paid <names>` claims for the sender
-  plus those taxed players (one deposit for several; any word that isn't a taxed player = not a claim), and
-  `confirm`/`deny` take several names. Every admin is told about each claim, so `confirmTax`/`denyTax` ignore a player already `paid` (and deny needs `claimed`): otherwise each admin re-logs or flips the same payment. A new tax resets
-  everyone to `''`. The roster nickname (`label`, panel only, no guessing) shows **only** in
-  the `pending` list, packed to the 100-char `/msg` limit (splits only when it must); every other
-  message, post and log uses the IGN. `confirm`/`deny` accept either. `PATCH /api/wall/players`
-  rejects a nickname that's another player's nickname or IGN, so it always resolves to one player.
-  All tax UI (start/end, per-player tags, nickname, Discord ID, Confirm/Deny, both webhooks) lives in
-  the Wall Bot view's **Tax** section (`data-section-panel="tax"`); the Players roster stays name/verified only. `_taxTick` runs on every tick **outside** the `wallActive` gate: every 12h it re-pings
-  only `''` players, and at due posts the overdue list and clears the tax. Announcements (embeds, user
-  pings) → `tax_discord_webhook`, else wall webhook. The #tax log (claimed/accepted/denied) is a plain
-  code-block `content` post, never an embed → `tax_log_discord_webhook`, else tax, else wall.
+  pings. The tags live on `wall_players`; the money lives in a ledger (`db.js`): one `taxes` row per
+  tax ever started (`ended_at = 0` = the running one; `name`, `amount`, `late_amount`) and one
+  `tax_dues` row per taxed player per tax (`status` `''` | `claimed` | `paid` | `sold`). Dues are
+  snapshotted at start, so someone tagged mid-tax joins the next one. `linkPlayerUuid` renames
+  `tax_dues.player` along with the roster row. **Debt is computed, never stored** (`owedFor` /
+  `dueValue` in `WallBot.js`): every `''`/`claimed` due on a tax that reached its due time is back tax,
+  at `amount` for `TAX_GRACE_MS` (24h) after `ended_at`, then `late_amount`. `tax end` sets
+  `ended_early`, and an early-ended tax is never debt.
+  Admins whisper `tax 25m 24hr [late amount]` or `tax <preset name>` (`Error: Ongoing Tax` if one runs),
+  plus `pending`, `unpaid`, `confirm|deny|sold <names>` and `tax end`. The panel does the same over WS
+  (`taxStart` with `amount/duration/lateAmount` or `presetId`, `taxEnd/Confirm/Deny/Sold`).
+  The bot is an alt and **can't receive /pay**, so payment is claim + confirm. `paid` claims the running
+  tax, or all back tax when none is running; `paid all` claims both; `paid <names>` also claims for
+  those players. Every tax admin is whispered the amount. `confirm` pays all of a player's claims, or
+  failing that the running tax, or failing that their back tax. `deny` sends claims back to `''`.
+  `sold` (their box was sold) marks all back tax `sold`. Each returns 0 when there's nothing to do,
+  so a second admin's confirm is a no-op.
+  The roster nickname (`label`) shows **only** in the `pending` list, packed to the 100-char `/msg` limit;
+  `PATCH /api/wall/players` keeps nicknames unique. Presets (`tax_presets`) and the split calculator's
+  upgrade list (`tax_upgrades`) are REST CRUD (`/api/tax/presets`, `/api/tax/upgrades`). The calculator
+  itself is client-side: ticked costs ÷ tax-tagged players, rounded up to 100k.
+  **Discord**: no payment log. One **live board** (`taxBoardEmbed`, the table from `formatTaxBoard`:
+  Name | Status | Owed, with the tax and late amounts in the header) goes to `tax_log_discord_webhook`,
+  else the tax webhook, else the wall webhook. `startTax` posts a fresh one (`wall_state.tax_board_msg`),
+  and every claim/confirm/deny/sold/end/due edits it. `_taxTick` also redraws it once when a grace period
+  runs out (`taxes.late_noted`). `_taxBoard` chains updates per user so an edit can't race a post.
+  Pings (`taxPingEmbed`/`_postTax`: start, every 12h to `''` players, overdue at due) go to
+  `tax_discord_webhook`, else the wall webhook, and DM each pinged player. `_taxTick` runs on every tick
+  **outside** the `wallActive` gate. All tax UI lives in the Wall Bot view's **Tax** section. Its Discord
+  preview comes from `GET /api/tax/preview` (`WallBot#taxPreview`, the same builders): the real board
+  while a tax runs, else the tax typed into the form. `wallState.roster` carries `tax_status` (null = not
+  on the running tax), `owed`, `owed_grace` and `claimed` (`_taxRoster`).
+- **Live Discord messages** (`WallBot#_upsertDiscord`): PATCH the stored message id, POST with
+  `?wait=true` when there is none or the edit 404s (deleted / webhook changed), and keep the id on any
+  other error so a hiccup doesn't duplicate. Used by faction watch (`state.msg`), `/f top`
+  (`leaderboard.msg_id`, one message edited every refresh; preview `GET /api/leaderboard/preview` via
+  `leaderboardEmbed`) and the tax board. **Every Discord post gets a panel preview built by the same
+  builder the bot uses.**
 - **Discord DMs** (`WallBot#_dm`): webhooks can't DM, so with `DISCORD_BOT_TOKEN` set the bot's REST API
   opens a DM channel (cached per Discord ID) and posts there. No gateway, no discord.js. A failed DM
   (`50007` = DMs closed, or no shared server) logs an error and changes nothing else; the channel posts
@@ -270,7 +292,7 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   time moved >2 min = relog. First poll seeds silently. Events go to `faction_watch_log`, the panel
   (`factionWatch` WS, replayed on connect) and `fwatch_discord_webhook` (else wall webhook). Every
   faction has **one live message** (`factionListEmbed`: online + time + client, offline, last 10
-  logons/logoffs) posted with `?wait=true` and PATCHed every poll; its id is `state.msg` in
+  logons/logoffs) kept by `_upsertDiscord`; its id is `state.msg` in
   `faction_watch.state` (404 on edit = repost; other errors keep the id). Claim changes are
   separate posts from `factionEmbeds`, one per change, to `fwatch_claims_discord_webhook` (else
   the faction watch one, else wall), that pings `discord_ping_role` when `ping_fwatch_claims` is on. The panel's

@@ -598,45 +598,61 @@
                 <div class="section-head">
                   <div>
                     <h3 class="section-title">Tax</h3>
-                    <p class="section-desc">Collect a faction tax, ping who hasn't paid, confirm who has.</p>
+                    <p class="section-desc">Collect a faction tax, ping who hasn't paid, and keep track of who still owes from earlier taxes.</p>
                   </div>
                   <details class="howto">
                     <summary>How this works</summary>
-                    <p class="hint">Tax admins message the bot <code>tax 5m 24hr</code> to start one, <code>pending</code> to see
-                      who is waiting on confirmation, <code>confirm &lt;name&gt;</code> / <code>deny &lt;name&gt;</code>, and
-                      <code>tax end</code>. Payers deposit to the f bank, then message <code>paid</code>. Discord gets a ping
-                      at the start and every 12h for whoever hasn't paid, and an overdue list at the due time.</p>
+                    <p class="hint">Tax admins message the bot <code>tax 25m 24hr 40m</code> to start one (the last amount is the late
+                      amount and is optional), or <code>tax &lt;preset name&gt;</code>. They also use <code>pending</code>, <code>confirm &lt;name&gt;</code> /
+                      <code>deny &lt;name&gt;</code>, <code>sold &lt;name&gt;</code> (box sold: clears their back tax) and <code>tax end</code>.
+                      Payers deposit to the f bank, then message <code>paid</code> for the current tax, or <code>paid all</code> to
+                      also cover their back tax.</p>
+                    <p class="hint">When a tax reaches its due time, anyone not confirmed owes it as back tax. For 24h they can still
+                      pay the normal amount; after that it becomes the late amount. Ending a tax early cancels it, so nobody owes it.
+                      Discord gets one live board (name, status, owed) that is edited as things change, plus pings at the start,
+                      every 12h and at the due time.</p>
                   </details>
                 </div>
                 <div class="ledger">
                   <div class="ledger-row">
-                    <div class="ledger-meta"><h4>Collection <span id="tax-meta" class="card-meta">none</span></h4><p>Starting a new tax puts everyone back to not paid.</p></div>
+                    <div class="ledger-meta"><h4>Collection <span id="tax-meta" class="card-meta">none</span></h4><p>The amount, the late amount (what it becomes 24h after the due time; blank = no late fee) and when it's due. Save it as a preset to start it again later.</p></div>
                     <div class="ledger-fields">
-                      <div id="tax-start-form" class="account-inputs">
-                        <div class="input-group">
-                          <label class="field-label" for="tax-amount">Amount</label>
-                          <div class="unit-pair">
-                            <input id="tax-amount" class="text-input" type="number" min="0" step="any" value="5" />
-                            <select id="tax-amount-unit" class="select-input">
-                              <option value="">$</option>
-                              <option value="k">thousand</option>
-                              <option value="m" selected>million</option>
-                              <option value="b">billion</option>
-                            </select>
+                      <div id="tax-start-form">
+                        <div class="account-inputs">
+                          <div class="input-group">
+                            <label class="field-label" for="tax-amount">Amount</label>
+                            <div class="unit-pair">
+                              <input id="tax-amount" class="text-input" type="number" min="0" step="any" value="5" />
+                              <select id="tax-amount-unit" class="select-input"><option value="">$</option><option value="k">thousand</option><option value="m" selected>million</option><option value="b">billion</option></select>
+                            </div>
                           </div>
-                        </div>
-                        <div class="input-group">
-                          <label class="field-label" for="tax-duration">Due in</label>
-                          <div class="unit-pair">
-                            <input id="tax-duration" class="text-input" type="number" min="0" step="any" value="24" />
-                            <select id="tax-duration-unit" class="select-input">
-                              <option value="min">minutes</option>
-                              <option value="h" selected>hours</option>
-                              <option value="d">days</option>
-                            </select>
+                          <div class="input-group">
+                            <label class="field-label" for="tax-late">Late amount</label>
+                            <div class="unit-pair">
+                              <input id="tax-late" class="text-input" type="number" min="0" step="any" placeholder="same" />
+                              <select id="tax-late-unit" class="select-input"><option value="">$</option><option value="k">thousand</option><option value="m" selected>million</option><option value="b">billion</option></select>
+                            </div>
                           </div>
+                          <div class="input-group">
+                            <label class="field-label" for="tax-duration">Due in</label>
+                            <div class="unit-pair">
+                              <input id="tax-duration" class="text-input" type="number" min="0" step="any" value="24" />
+                              <select id="tax-duration-unit" class="select-input">
+                                <option value="min">minutes</option>
+                                <option value="h" selected>hours</option>
+                                <option value="d">days</option>
+                              </select>
+                            </div>
+                          </div>
+                          <button id="tax-start" class="btn btn-green">Start tax</button>
                         </div>
-                        <button id="tax-start" class="btn btn-green">Start tax</button>
+                        <div class="account-inputs">
+                          <div class="input-group">
+                            <label class="field-label" for="tax-preset-name">Preset name</label>
+                            <input id="tax-preset-name" class="text-input" type="text" maxlength="40" placeholder="e.g. Weekly spawners" />
+                          </div>
+                          <button id="tax-preset-save" class="btn btn-pill">Save as preset</button>
+                        </div>
                       </div>
                       <div id="tax-running" class="account-inputs" hidden>
                         <span id="tax-summary" class="leaderboard-name"></span>
@@ -644,70 +660,56 @@
                       </div>
                     </div>
                   </div>
+                  <div class="ledger-row">
+                    <div class="ledger-meta"><h4>Presets</h4><p>Saved taxes, ready to start whenever. In game: <code>tax &lt;preset name&gt;</code>.</p></div>
+                    <div class="ledger-fields"><div id="tax-presets" class="data-list"></div></div>
+                  </div>
+                  <div class="ledger-row">
+                    <div class="ledger-meta"><h4>Split calculator</h4><p>Tick the upgrades you're saving for. It divides the total by everyone tagged <b>tax</b> and suggests a per-player amount.</p></div>
+                    <div class="ledger-fields">
+                      <div class="account-inputs">
+                        <div class="input-group">
+                          <label class="field-label" for="tax-upgrade-name">Upgrade</label>
+                          <input id="tax-upgrade-name" class="text-input" type="text" maxlength="40" placeholder="e.g. Spawner upgrade" />
+                        </div>
+                        <div class="input-group">
+                          <label class="field-label" for="tax-upgrade-cost">Cost</label>
+                          <div class="unit-pair">
+                            <input id="tax-upgrade-cost" class="text-input" type="number" min="0" step="any" placeholder="20" />
+                            <select id="tax-upgrade-unit" class="select-input"><option value="">$</option><option value="k">thousand</option><option value="m" selected>million</option><option value="b">billion</option></select>
+                          </div>
+                        </div>
+                        <button id="tax-upgrade-add" class="btn btn-pill">Add upgrade</button>
+                      </div>
+                      <div id="tax-upgrades" class="data-list"></div>
+                      <div class="account-inputs">
+                        <span id="tax-split" class="leaderboard-name">Tick an upgrade to split its cost.</span>
+                        <button id="tax-split-use" class="btn btn-pill" disabled>Use as amount</button>
+                      </div>
+                    </div>
+                  </div>
                   <div class="ledger-row wide-ledger">
-                    <div class="ledger-meta"><h4>Players</h4><p>Click <b>tax</b> for who pays and <b>admin</b> for who collects. The nickname only shows in the in-game <code>pending</code> list. Players come from the roster.</p></div>
+                    <div class="ledger-meta"><h4>Players</h4><p>Click <b>tax</b> for who pays and <b>admin</b> for who collects. <b>Owed</b> is back tax from earlier taxes (* = still in its 24h grace); <b>Sold box</b> clears it. The nickname only shows in the in-game <code>pending</code> list.</p></div>
                     <div class="ledger-fields">
                       <div id="tax-list" class="data-list"></div>
                     </div>
                   </div>
                   <div class="ledger-row wide-ledger">
-                    <div class="ledger-meta"><h4>On Discord</h4><p>What each post looks like. Pings only reach players with a Discord ID; anyone without one is listed under <b>No Discord linked</b>.</p></div>
-                    <details class="howto preview-drop">
+                    <div class="ledger-meta"><h4>On Discord</h4><p>Built by the bot itself. With no tax running it shows the tax in the form above, before you start it; while one runs, the live board as it is right now. Pings only reach players with a Discord ID.</p></div>
+                    <details class="howto preview-drop" open>
                     <summary>Discord preview</summary>
-                    <div class="discord-preview tax-preview" aria-label="Discord tax post examples">
-                      <div class="dp-item">
-                        <div class="dp-caption"><span class="dp-name">Tax start</span><span class="dp-where">announcements · pings everyone taxed</span></div>
-                        <div class="dp-ping"><span class="dp-mention">@Rawr</span> <span class="dp-mention">@Wolf</span> <span class="dp-mention">@Ghost</span></div>
-                        <div class="dp-embed tax-embed">
-                          <div class="dp-title">💰 Tax collection started</div>
-                          <div class="dp-desc">Everyone on the tax list owes <strong>$5,000,000</strong>.<br>Due Tuesday, November 25 at 9:00 PM (<span class="dp-time">in a day</span>).<br>Deposit to the f bank, then <code>/msg bot paid</code>.</div>
-                          <div class="dp-fields"><div class="dp-field wide"><div class="dp-field-k">Taxed</div><div>uloserawr, UncleWolff, zGhostx</div></div></div>
-                          <div class="dp-footer">Started by zGhostx</div>
-                        </div>
-                      </div>
-                      <div class="dp-item">
-                        <div class="dp-caption"><span class="dp-name">Every 12h</span><span class="dp-where">announcements · pings only unpaid</span></div>
-                        <div class="dp-ping"><span class="dp-mention">@Wolf</span></div>
-                        <div class="dp-embed tax-embed">
-                          <div class="dp-title">⏰ Tax reminder: 12h left</div>
-                          <div class="dp-desc"><strong>$5,000,000</strong> due <span class="dp-time">in 12 hours</span>.<br>Deposit to the f bank, then <code>/msg bot paid</code>.</div>
-                          <div class="dp-fields">
-                            <div class="dp-field wide"><div class="dp-field-k">Not paid</div><div>UncleWolff</div></div>
-                            <div class="dp-field wide"><div class="dp-field-k">Awaiting confirmation</div><div>uloserawr</div></div>
-                            <div class="dp-field"><div class="dp-field-k">Paid</div><div>1/3</div></div>
-                          </div>
-                        </div>
-                      </div>
-                      <div class="dp-item">
-                        <div class="dp-caption"><span class="dp-name">At the due time</span><span class="dp-where">announcements · pings unpaid + unconfirmed, then ends the tax</span></div>
-                        <div class="dp-ping"><span class="dp-mention">@Wolf</span></div>
-                        <div class="dp-embed tax-embed">
-                          <div class="dp-title">🚨 Tax overdue</div>
-                          <div class="dp-desc">The $5,000,000 tax was due <span class="dp-time">a few seconds ago</span>.</div>
-                          <div class="dp-fields">
-                            <div class="dp-field wide"><div class="dp-field-k">Did not pay</div><div>UncleWolff</div></div>
-                            <div class="dp-field"><div class="dp-field-k">Paid</div><div>2/3</div></div>
-                          </div>
-                        </div>
-                      </div>
-                      <div class="dp-item">
-                        <div class="dp-caption"><span class="dp-name">Payment log</span><span class="dp-where">#tax log · no pings</span></div>
-                        <pre class="dp-codeblock">uloserawr is waiting on confirmation</pre>
-                        <pre class="dp-codeblock">uloserawr's payment accepted by zGhostx</pre>
-                        <pre class="dp-codeblock">UncleWolff's payment denied by zGhostx</pre>
-                      </div>
-                    </div>
+                    <div id="tax-preview" class="discord-preview" aria-label="Discord tax posts preview"></div>
                     </details>
                   </div>
                   <div class="ledger-row">
-                    <div class="ledger-meta"><h4>Discord</h4><p>Where tax announcements and the payment log go.</p></div>
+                    <div class="ledger-meta"><h4>Discord</h4><p>Where the pings and the live board go.</p></div>
                     <div class="ledger-fields form-grid">
                       <div class="field span-full">
-                        <label class="field-label">Tax announcements webhook <span class="label-sub">Start, 12h reminders, overdue. Blank = wall webhook.</span></label>
+                        <label class="field-label">Tax announcements webhook <span class="label-sub">Start, 12h reminders, overdue (these ping). Blank = wall webhook.</span></label>
                         <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="tax_discord_webhook" />
                       </div>
                       <div class="field span-full">
-                        <label class="field-label">Tax log webhook (#tax) <span class="label-sub">Waiting on confirmation / accepted / denied. Blank = tax announcements webhook.</span></label>
+                        <label class="field-label">Tax board webhook (#tax) <span class="label-sub">One live embed (name, status, owed), edited as payments come in. Each new tax starts a new one. Blank = tax announcements webhook.</span></label>
                         <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="tax_log_discord_webhook" />
                       </div>
                     </div>
@@ -997,7 +999,7 @@
                 </div>
                 <div class="field span-full">
                   <label class="field-label">Paid <span class="label-sub">taxed players</span></label>
-                  <p class="hint">Claims you paid (and for the named players); every admin is asked to confirm.<br><code>paid  ·  paid bob sam</code></p>
+                  <p class="hint">Claims you paid the current tax (and for the named players); <code>paid all</code> also covers your back tax. Every admin is asked to confirm.<br><code>paid  ·  paid all  ·  paid bob sam</code></p>
                   <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_paid"></textarea>
                 </div>
                 <div class="field span-full">
@@ -1019,6 +1021,11 @@
                   <label class="field-label">Deny <span class="label-sub">admins</span></label>
                   <p class="hint">Rejects a claim; the player is back to unpaid.<br><code>deny bob</code></p>
                   <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_deny"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Sold box <span class="label-sub">admins</span></label>
+                  <p class="hint">Their box was sold to cover it: clears all of their back tax.<br><code>sold bob</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_sold"></textarea>
                 </div>
               </div>
             </div>
@@ -1125,6 +1132,13 @@
                         </div>
                       </div>
                     </div>
+                  </div>
+                  <div class="ledger-row wide-ledger">
+                    <div class="ledger-meta"><h4>On Discord</h4><p>One message, edited on every refresh. Shown with the last board the bot read.</p></div>
+                    <details class="howto preview-drop">
+                    <summary>Discord preview</summary>
+                    <div id="leaderboard-preview" class="discord-preview" aria-label="Discord leaderboard preview"></div>
+                    </details>
                   </div>
                 </div>
               </section>

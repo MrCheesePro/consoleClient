@@ -53,6 +53,7 @@ async function showApp() {
   renderActivity();
   reports = await api('/api/reports').catch(() => []);
   renderReports();
+  loadTaxLists();
   updateAccountForm();
   routeFromHash();
   connectWs();
@@ -837,19 +838,39 @@ async function patchRosterPlayer(player, patch) {
 // Mirror of DM_CHANNELS in server/bots/WallBot.js (the server drops unknown keys).
 const DM_CHANNELS = { wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims' };
 const TAX_STATUS = { '': 'not paid', claimed: 'claimed', paid: 'paid' };
+/** "25m", "1.5m", "500k": mirror of shortMoney in server/bots/WallBot.js. */
+const shortMoney = (n) => {
+  for (const [v, s] of [[1e9, 'b'], [1e6, 'm'], [1e3, 'k']]) if (n >= v) return `${+(n / v).toFixed(2)}${s}`;
+  return String(n);
+};
+const fmtDuration = (ms) => (ms % 86400000 === 0 ? `${ms / 86400000}d` : ms % 3600000 === 0 ? `${ms / 3600000}h` : `${Math.round(ms / 60000)}min`);
+// The start form as the server parses it: '25' + 'm', '24' + 'h'. Late is '' when left blank.
+const taxForm = () => ({
+  amount: $('tax-amount').value.trim() + $('tax-amount-unit').value,
+  lateAmount: $('tax-late').value.trim() ? $('tax-late').value.trim() + $('tax-late-unit').value : '',
+  duration: $('tax-duration').value.trim() + $('tax-duration-unit').value,
+});
+let taxPresets = [];
+let taxUpgrades = [];
+const pickedUpgrades = new Set();
 
 function renderTax() {
   const tax = wall.tax;
   $('tax-start-form').hidden = !!tax;
   $('tax-running').hidden = !tax;
-  const payers = wall.roster.filter((r) => r.tax);
+  const payers = wall.roster.filter((r) => r.tax_status != null);
   const paid = payers.filter((r) => r.tax_status === 'paid').length;
-  $('tax-meta').textContent = tax ? `${paid}/${payers.length} paid` : 'none';
+  const owedTotal = wall.roster.reduce((n, r) => n + (r.owed || 0), 0);
+  $('tax-meta').textContent = (tax ? `${paid}/${payers.length} paid` : 'none') + (owedTotal ? ` · ${shortMoney(owedTotal)} back tax owed` : '');
   if (tax) {
     const due = new Date(tax.dueAt).toLocaleString([], { hour12: false, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const hours = Math.max(0, Math.ceil((tax.dueAt - Date.now()) / 3600000));
-    $('tax-summary').textContent = `$${tax.amount.toLocaleString('en-US')} · due ${due} (${hours}h)`;
+    const late = tax.lateAmount !== tax.amount ? ` (late: $${tax.lateAmount.toLocaleString('en-US')})` : '';
+    $('tax-summary').textContent = `${tax.name ? `${tax.name}: ` : ''}$${tax.amount.toLocaleString('en-US')}${late} · due ${due} (${hours}h)`;
   }
+  renderTaxPresets();
+  renderTaxSplit();
+  window.dispatchEvent(new Event('taxchange')); // embed-preview.js redraws the Discord preview
   const list = $('tax-list');
   list.innerHTML = '';
   if (!wall.roster.length) {
@@ -859,9 +880,9 @@ function renderTax() {
     list.appendChild(empty);
     return;
   }
-  // Taxed players first, waiting-on-confirmation at the top (the queue an admin acts on), then the
-  // rest of the roster so anyone can be tagged from here.
-  const order = (r) => (r.tax ? { claimed: 0, '': 1, paid: 2 }[r.tax_status] : 3);
+  // Waiting-on-confirmation at the top (the queue an admin acts on), then unpaid, paid, people who
+  // only owe back tax, then the rest of the roster so anyone can be tagged from here.
+  const order = (r) => (r.claimed ? 0 : r.tax_status != null ? { '': 1, paid: 2 }[r.tax_status] ?? 2 : r.owed ? 3 : 4);
   for (const entry of [...wall.roster].sort((a, b) => order(a) - order(b))) {
     const row = document.createElement('div');
     row.className = 'leaderboard-row tax-row';
@@ -869,11 +890,18 @@ function renderTax() {
     name.className = 'leaderboard-name';
     name.textContent = entry.display_name || entry.player;
     row.append(name);
-    if (tax && entry.tax) {
+    if (entry.claimed || entry.tax_status != null) {
       const badge = document.createElement('span');
-      badge.className = 'roster-badge' + (entry.tax_status === 'paid' ? ' ok' : entry.tax_status === 'claimed' ? ' warn' : '');
-      badge.textContent = TAX_STATUS[entry.tax_status];
+      badge.className = 'roster-badge' + (entry.claimed ? ' warn' : entry.tax_status === 'paid' ? ' ok' : '');
+      badge.textContent = entry.claimed ? `claimed ${shortMoney(entry.claimed)}` : TAX_STATUS[entry.tax_status];
       row.append(badge);
+    }
+    if (entry.owed) {
+      const owed = document.createElement('span');
+      owed.className = 'roster-badge warn';
+      owed.textContent = `owes ${shortMoney(entry.owed)}${entry.owed_grace ? '*' : ''}`;
+      owed.title = entry.owed_grace ? 'Back tax, still in its 24h grace (the normal amount)' : 'Back tax, at the late amount';
+      row.append(owed);
     }
 
     // Tags, nickname and Discord ID save on change over REST.
@@ -902,20 +930,16 @@ function renderTax() {
 
     const actions = document.createElement('span');
     actions.className = 'tax-actions';
-    if (tax && entry.tax && entry.tax_status !== 'paid') {
-      const ok = document.createElement('button');
-      ok.className = 'link-btn';
-      ok.textContent = 'Confirm';
-      ok.onclick = () => wsSend({ type: 'taxConfirm', player: entry.player });
-      actions.append(ok);
-    }
-    if (tax && entry.tax && entry.tax_status === 'claimed') {
-      const no = document.createElement('button');
-      no.className = 'link-btn danger';
-      no.textContent = 'Deny';
-      no.onclick = () => wsSend({ type: 'taxDeny', player: entry.player });
-      actions.append(no);
-    }
+    const action = (text, type, cls = '') => {
+      const b = document.createElement('button');
+      b.className = `link-btn ${cls}`;
+      b.textContent = text;
+      b.onclick = () => wsSend({ type, player: entry.player });
+      actions.append(b);
+    };
+    if (entry.claimed || (tax && entry.tax_status === '')) action('Confirm', 'taxConfirm');
+    if (entry.claimed) action('Deny', 'taxDeny', 'danger');
+    if (entry.owed) action('Sold box', 'taxSold', 'danger');
     // Which bot posts this player also gets as a Discord DM (needs DISCORD_BOT_TOKEN on the server).
     const dms = document.createElement('details');
     dms.className = 'dm-pick';
@@ -945,9 +969,128 @@ function renderTax() {
   }
 }
 
-$('tax-start').onclick = () => {
-  wsSend({ type: 'taxStart', amount: $('tax-amount').value.trim() + $('tax-amount-unit').value, duration: $('tax-duration').value.trim() + $('tax-duration-unit').value });
+async function loadTaxLists() {
+  [taxPresets, taxUpgrades] = await Promise.all([
+    api('/api/tax/presets').catch(() => []),
+    api('/api/tax/upgrades').catch(() => []),
+  ]);
+  renderTaxPresets();
+  renderTaxSplit();
+}
+
+function renderTaxPresets() {
+  const list = $('tax-presets');
+  list.innerHTML = '';
+  if (!taxPresets.length) {
+    const empty = document.createElement('div');
+    empty.className = 'leaderboard-empty';
+    empty.textContent = 'No presets yet. Fill in the form above, name it and click Save as preset.';
+    list.appendChild(empty);
+    return;
+  }
+  for (const p of taxPresets) {
+    const row = document.createElement('div');
+    row.className = 'leaderboard-row tax-row';
+    const name = document.createElement('span');
+    name.className = 'leaderboard-name';
+    name.textContent = p.name;
+    const meta = document.createElement('span');
+    meta.className = 'card-meta';
+    meta.textContent = `${shortMoney(p.amount)}${p.late_amount !== p.amount ? `, late ${shortMoney(p.late_amount)}` : ''} · due in ${fmtDuration(p.duration_ms)}`;
+    const actions = document.createElement('span');
+    actions.className = 'tax-actions';
+    const start = document.createElement('button');
+    start.className = 'link-btn';
+    start.textContent = 'Start';
+    start.disabled = !!wall.tax;
+    start.title = wall.tax ? 'A tax is already running' : `Start ${p.name} now`;
+    start.onclick = () => wsSend({ type: 'taxStart', presetId: p.id });
+    const del = document.createElement('button');
+    del.className = 'link-btn danger';
+    del.textContent = '✕';
+    del.title = `Delete preset ${p.name}`;
+    del.onclick = async () => {
+      try { taxPresets = await api(`/api/tax/presets/${p.id}`, { method: 'DELETE' }); renderTaxPresets(); }
+      catch (e) { appendConsole({ text: e.message, error: true }); }
+    };
+    actions.append(start, del);
+    row.append(name, meta, actions);
+    list.appendChild(row);
+  }
+}
+
+// Split calculator: ticked upgrade costs ÷ players tagged tax, rounded up to the next 100k.
+function taxSplit() {
+  const total = taxUpgrades.filter((u) => pickedUpgrades.has(u.id)).reduce((n, u) => n + u.cost, 0);
+  const people = wall.roster.filter((r) => r.tax).length;
+  return { total, people, each: people ? Math.ceil(total / people / 1e5) * 1e5 : 0 };
+}
+
+function renderTaxSplit() {
+  const list = $('tax-upgrades');
+  list.innerHTML = '';
+  for (const u of taxUpgrades) {
+    const row = document.createElement('label');
+    row.className = 'leaderboard-row tax-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = pickedUpgrades.has(u.id);
+    box.onchange = () => { if (box.checked) pickedUpgrades.add(u.id); else pickedUpgrades.delete(u.id); renderTaxSplit(); };
+    const name = document.createElement('span');
+    name.className = 'leaderboard-name';
+    name.textContent = u.name;
+    const cost = document.createElement('span');
+    cost.className = 'card-meta';
+    cost.textContent = shortMoney(u.cost);
+    const del = document.createElement('button');
+    del.className = 'link-btn danger';
+    del.textContent = '✕';
+    del.title = `Delete ${u.name}`;
+    del.onclick = async (e) => {
+      e.preventDefault();
+      try { taxUpgrades = await api(`/api/tax/upgrades/${u.id}`, { method: 'DELETE' }); pickedUpgrades.delete(u.id); renderTaxSplit(); }
+      catch (err) { appendConsole({ text: err.message, error: true }); }
+    };
+    row.append(box, name, cost, del);
+    list.appendChild(row);
+  }
+  const { total, people, each } = taxSplit();
+  $('tax-split').textContent = !total ? (taxUpgrades.length ? 'Tick an upgrade to split its cost.' : 'Add the upgrades you save for, with their cost.')
+    : !people ? `${shortMoney(total)} total, but nobody is tagged tax yet.`
+    : `${shortMoney(total)} ÷ ${people} player${people === 1 ? '' : 's'} = ${shortMoney(each)} each`;
+  $('tax-split-use').disabled = !each || !!wall.tax;
+}
+
+$('tax-split-use').onclick = () => {
+  const { each } = taxSplit();
+  if (!each) return;
+  // Put it in millions when it's a round-ish number of them, else thousands.
+  const inM = each >= 1e6;
+  $('tax-amount').value = inM ? +(each / 1e6).toFixed(2) : each / 1e3;
+  $('tax-amount-unit').value = inM ? 'm' : 'k';
+  $('tax-amount').dispatchEvent(new Event('input', { bubbles: true }));
 };
+
+$('tax-upgrade-add').onclick = async () => {
+  const name = $('tax-upgrade-name').value.trim();
+  const cost = $('tax-upgrade-cost').value.trim() + $('tax-upgrade-unit').value;
+  try {
+    taxUpgrades = await api('/api/tax/upgrades', { method: 'POST', body: JSON.stringify({ name, cost }) });
+    $('tax-upgrade-name').value = '';
+    $('tax-upgrade-cost').value = '';
+    renderTaxSplit();
+  } catch (e) { appendConsole({ text: e.message, error: true }); }
+};
+
+$('tax-preset-save').onclick = async () => {
+  try {
+    taxPresets = await api('/api/tax/presets', { method: 'POST', body: JSON.stringify({ name: $('tax-preset-name').value.trim(), ...taxForm() }) });
+    $('tax-preset-name').value = '';
+    renderTaxPresets();
+  } catch (e) { appendConsole({ text: e.message, error: true }); }
+};
+
+$('tax-start').onclick = () => wsSend({ type: 'taxStart', ...taxForm() });
 $('tax-end').onclick = () => wsSend({ type: 'taxEnd' });
 
 $('roster-add').onclick = addRosterPlayer;
