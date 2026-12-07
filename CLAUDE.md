@@ -253,6 +253,14 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   only `''` players, and at due posts the overdue list and clears the tax. Announcements (embeds, user
   pings) → `tax_discord_webhook`, else wall webhook. The #tax log (claimed/accepted/denied) is a plain
   code-block `content` post, never an embed → `tax_log_discord_webhook`, else tax, else wall.
+- **Discord DMs** (`WallBot#_dm`): webhooks can't DM, so with `DISCORD_BOT_TOKEN` set the bot's REST API
+  opens a DM channel (cached per Discord ID) and posts there. No gateway, no discord.js. A failed DM
+  (`50007` = DMs closed, or no shared server) logs an error and changes nothing else; the channel posts
+  still go out. Tax start/reminder/overdue DM each pinged player with a `discord_id` even with no tax
+  webhook. Other posts: `wall_players.dm_channels` (comma list of `DM_CHANNELS` keys, picked in the Tax
+  roster's **DMs** menu) and `dmSubscribers(channel)`, called from `_send` (wall/check/raid/raid_outpost,
+  ignoring the webhook toggles), the ban/unban posts and faction claim posts. Only the *first* weewoo
+  DMs (`dm: first`); the repeats would flood. `DM_CHANNELS` is mirrored in `app.js`.
 - **Faction watch** (`server/bots/factionWatch.js`, Factions view): every `fwatch_interval_min`
   (min 2) the **leaderboard account** runs `/f f <name>` for each faction in `fwatch_factions`, 3s
   apart, via `runCommandCaptureRich` (keeps chat JSON; `messagestr` drops hovers). Members come
@@ -287,7 +295,8 @@ boot; set a stable value in prod) · `DB_PATH` (`data/app.db`) · `TOKENS_DIR`
 (`data/tokens`) · `WALL_BACKUPS_DIR` (`data/wall-backups`) · `MAX_BOTS_PER_USER` (20) ·
 `NODE_ENV` (`production` enables secure cookies) · `PUBLIC_URL` (base for report links; blank
 disables `report`) · `COSMIC_BANS_COOKIE` / `COSMIC_BANS_USER_AGENT` (server-side bans fetch) ·
-`BAN_INGEST_TOKEN` (browser-fed ban feed; set = server polling off).
+`BAN_INGEST_TOKEN` (browser-fed ban feed; set = server polling off) · `DISCORD_BOT_TOKEN` (Discord DMs;
+blank = none).
 
 ## Gotchas
 

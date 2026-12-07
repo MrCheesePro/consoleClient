@@ -502,6 +502,11 @@ textarea.text-input {
 .tax-actions { display: flex; gap: 4px; justify-content: flex-end; min-width: 132px; }
 .discord-id-input, .nick-input { width: 150px; min-height: 30px; padding: 4px 8px; font-size: 12px; }
 .nick-input { width: 96px; }
+.dm-pick { position: relative; }
+.dm-pick > summary { list-style: none; }
+.dm-pick > summary::-webkit-details-marker { display: none; }
+.dm-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 5; display: grid; gap: 2px; padding: 6px; background: var(--surface); border: 1px solid var(--border-hi); box-shadow: 0 4px 12px rgba(0,0,0,.12); border-radius: 6px; }
+.dm-menu label { display: flex; gap: 6px; align-items: center; font-size: 12px; white-space: nowrap; padding: 2px 4px; cursor: pointer; }
 @media (max-width: 560px) { .discord-id-input { width: 96px; } .nick-input { width: 72px; } .roster-row, .tax-row { flex-wrap: wrap; padding-block: 6px; } .roster-row .leaderboard-name, .tax-row .leaderboard-name { flex: 1 0 100%; } }
 
 

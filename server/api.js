@@ -11,7 +11,7 @@ import {
   listReports, listChatDays, chatForDay, searchChat,
 } from './db/db.js';
 import { authenticateMicrosoft } from './auth/mcAuth.js';
-import { normalizePlayer, mojangName, parseMatchQuery, MINOR_RE, buildMatchProfile } from './bots/WallBot.js';
+import { normalizePlayer, mojangName, DM_CHANNELS, parseMatchQuery, MINOR_RE, buildMatchProfile } from './bots/WallBot.js';
 import { factionPreview } from './bots/factionWatch.js';
 
 const BOOL_KEYS = new Set([
@@ -263,6 +263,9 @@ export function createApiRouter({ botManager, emitToUser }) {
       discord_id: discordId,
       // Nickname: the short name the tax list uses in chat instead of guessing one.
       label,
+      dm_channels: Array.isArray(b.dm_channels)
+        ? b.dm_channels.filter((k) => DM_CHANNELS[k]).join(',')
+        : row.dm_channels,
     });
     botManager.wallBroadcast(userId);
     res.json(listWallPlayers.all(userId));

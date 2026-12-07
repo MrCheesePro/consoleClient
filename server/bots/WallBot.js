@@ -38,6 +38,10 @@ const REPORT_MAX_PER_HOUR = 3;         // report links one player can request pe
 const MATCH_MAX_PER_HOUR = 5;          // "find me" cards one player can request per hour
 const NOTICE_COOLDOWN_MS = 60 * 1000;  // how often one player can be told to verify
 const RECENT_SENT_MAX = 20;            // echo-suppression ring size
+/** What a roster player can tick to also get as a Discord DM (key -> panel label). */
+export const DM_CHANNELS = {
+  wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims',
+};
 const TAX_REMINDER_MS = 12 * HOUR_MS;  // how often a running tax re-pings whoever hasn't paid
 const TAX_MIN_MS = 60 * 1000;
 const TAX_MAX_MS = 30 * 24 * HOUR_MS;
@@ -724,6 +728,7 @@ export function formatCheckBoard(rows, sort = 'total', limit = 25) {
 // name (lowercased) -> { uuid, at }. Misses are cached too ('' = Mojang has no such name, e.g. a
 // nickname), so one player can't make us hit the API on every message.
 const uuidCache = new Map();
+const dmChannelIds = new Map(); // Discord user id -> DM channel id, so each DM is one request
 
 async function fetchMojangUuid(name) {
   let uuid = '';
@@ -1615,7 +1620,6 @@ export default class WallBot {
   _postTax(userId, tax, kind, ping, footer = '') {
     const settings = getSettings.get(userId);
     const webhook = settings?.tax_discord_webhook || settings?.wall_discord_webhook;
-    if (!webhook) return;
     const all = this._taxPlayers(userId);
     const names = (rows) => rows.map((r) => this._shown(userId, r)).join(', ') || 'nobody';
     const due = Math.floor(tax.tax_due_at / 1000);
@@ -1655,7 +1659,23 @@ export default class WallBot {
     if (unlinked.length && kind !== 'end') embed.fields.push({ name: 'No Discord linked', value: names(unlinked) });
     if (footer) embed.footer = { text: footer };
     const ids = ping.map((r) => r.discord_id).filter(Boolean);
-    this._postDiscord(userId, webhook, '', { color: COLOR_TAX, ...embed }, null, ids);
+    if (webhook) this._postDiscord(userId, webhook, '', { color: COLOR_TAX, ...embed }, null, ids);
+    this._dmTax(userId, tax, kind, ping, howTo);
+  }
+
+  /** The private side of a tax post: each pinged player with a Discord ID gets their own DM. */
+  _dmTax(userId, tax, kind, rows, howTo) {
+    const due = Math.floor(tax.tax_due_at / 1000);
+    const amount = `**${formatMoney(tax.tax_amount)}**`;
+    const description = {
+      start: `You owe ${amount} in faction tax, due <t:${due}:F> (<t:${due}:R>).\n${howTo}`,
+      reminder: `Reminder: you still owe ${amount} in faction tax, due <t:${due}:R>.\n${howTo}`,
+      overdue: `You didn't pay the ${amount} faction tax that was due <t:${due}:R>. Pay it now and tell a tax admin.`,
+    }[kind];
+    if (!description) return;
+    for (const r of rows) {
+      if (r.discord_id) this._dm(userId, r.discord_id, '', { color: COLOR_TAX, title: kind === 'overdue' ? '🚨 Tax overdue' : '💰 Faction tax', description });
+    }
   }
 
   /** One plain code-block line in the #tax log channel. No embed, no pings. */
@@ -1806,10 +1826,12 @@ export default class WallBot {
         b.player = (await mojangName(b.player)) || b.player;
         this._console(userId, `ban: ${b.player} (${b.duration})`);
         await this._postDiscord(userId, webhook, '', banEmbed(b));
+        this.dmSubscribers(userId, 'bans', '', banEmbed(b));
       }
       for (const b of unbanned) {
         this._console(userId, `unban: ${b.player}`);
         await this._postDiscord(userId, webhook, '', unbanEmbed(b, now));
+        this.dmSubscribers(userId, 'bans', '', unbanEmbed(b, now));
       }
       return fresh.length;
     } finally {
@@ -1982,6 +2004,7 @@ export default class WallBot {
     this._send(userId, message, {
       channel: 'raid',
       ping: first && !!settings.ping_weewoo,
+      dm: first, // the repeats every few seconds would flood a DM
       embed: {
         color: COLOR_ALERT,
         author: { name: RAID_TITLE, icon_url: TNT_ICON },
@@ -2150,7 +2173,7 @@ export default class WallBot {
    * (say) a public call-out with a private status whisper. The outbound queue still spaces them,
    * so a two-line reminder goes out 1.5s apart rather than as a burst.
    */
-  _send(userId, text, { channel = 'wall', embed = null, minecraft = true, ping = false } = {}) {
+  _send(userId, text, { channel = 'wall', embed = null, minecraft = true, ping = false, dm = true } = {}) {
     const settings = getSettings.get(userId);
     const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!lines.length) return;
@@ -2175,6 +2198,51 @@ export default class WallBot {
     // Discord gets it as one post — line breaks read fine there and it avoids N pings.
     if (enabled && webhook) {
       this._postDiscord(userId, webhook, lines.join('\n'), embed, ping ? parseRoleId(settings.discord_ping_role) : null);
+    }
+    // Opted-in players get it privately too, whatever the webhook toggles say: ticking it is the opt-in.
+    if (dm) this.dmSubscribers(userId, channel, lines.join('\n'), embed);
+  }
+
+  /** DM everyone on the roster who ticked `channel` and has a Discord ID. */
+  dmSubscribers(userId, channel, text, embed = null) {
+    if (!process.env.DISCORD_BOT_TOKEN) return;
+    for (const r of listWallPlayers.all(userId)) {
+      if (r.discord_id && r.dm_channels.split(',').includes(channel)) this._dm(userId, r.discord_id, text, embed);
+    }
+  }
+
+  /**
+   * Private Discord message through the bot's REST API (webhooks can't DM). Returns false when it
+   * didn't land — no token, DMs closed (50007), or no shared server — so callers can fall back.
+   */
+  async _dm(userId, discordId, text, embed = null) {
+    const token = process.env.DISCORD_BOT_TOKEN;
+    if (!token || !discordId) return false;
+    const headers = { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' };
+    const api = 'https://discord.com/api/v10';
+    try {
+      let channelId = dmChannelIds.get(discordId);
+      if (!channelId) {
+        const res = await fetch(`${api}/users/@me/channels`, {
+          method: 'POST', headers, body: JSON.stringify({ recipient_id: discordId }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        channelId = (await res.json()).id;
+        dmChannelIds.set(discordId, channelId);
+      }
+      const body = embed
+        ? { embeds: [{ timestamp: new Date().toISOString(), ...embed, description: embed.description ?? (embed.fields ? undefined : text || undefined) }] }
+        : { content: text };
+      body.allowed_mentions = { parse: [] };
+      const res = await fetch(`${api}/channels/${channelId}/messages`, { method: 'POST', headers, body: JSON.stringify(body) });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.code === 50007 ? 'their DMs are closed' : `HTTP ${res.status}${err.message ? ` ${err.message}` : ''}`);
+      }
+      return true;
+    } catch (e) {
+      this._error(userId, `Discord DM to ${discordId} failed: ${e.message}`);
+      return false;
     }
   }
 

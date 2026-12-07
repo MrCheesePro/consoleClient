@@ -1965,7 +1965,7 @@ test('tax: start, ongoing, paid claim, pending, confirm, reset on next tax', () 
   });
   const add = (player, tags) => {
     db.upsertWallPlayer.run({ user_id: USER, player, verified: 1, label: '', added_at: Date.now() });
-    db.updateWallPlayerTax.run({ user_id: USER, player, tax: 0, tax_admin: 0, discord_id: '', label: '', ...tags });
+    db.updateWallPlayerTax.run({ user_id: USER, player, tax: 0, tax_admin: 0, discord_id: '', label: '', dm_channels: '', ...tags });
   };
   add('boss', { tax_admin: 1 });
   add('bob', { tax: 1, discord_id: '123456789012345678' });
@@ -2058,7 +2058,7 @@ test('tax: pending lists nicknames packed into one message; everything else uses
   const add = (ign, label, tags = {}) => {
     const player = ign.toLowerCase();
     db.upsertWallPlayer.run({ user_id: USER, player, verified: 1, label: '', added_at: Date.now() });
-    db.updateWallPlayerTax.run({ user_id: USER, player, tax: 1, tax_admin: 0, discord_id: '', label, ...tags });
+    db.updateWallPlayerTax.run({ user_id: USER, player, tax: 1, tax_admin: 0, discord_id: '', label, dm_channels: '', ...tags });
     db.setDisplayName(ign, USER, player);
   };
   add('Boss', '', { tax: 0, tax_admin: 1 });
@@ -2305,4 +2305,39 @@ test('factionListEmbed: live list with recent activity; factionEmbeds: one pingi
   const many = { ...info, online: Array.from({ length: 80 }, (_, i) => ({ name: `Player_${i}_longname`, at: now, client: true })) };
   assert.ok(factionListEmbed('X', many, [], now).fields[0].value.length <= 1024);
   assert.equal(factionPreview('Silence').length, 3);
+});
+
+test('discord DMs: tax start DMs linked taxed players, other posts only to opted-in channels', () => {
+  clearWallTables();
+  db.clearTax.run(USER);
+  db.updateSettings(USER, { wall_enabled: 1, wall_require_verified: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '' , wall_discord_webhook: '' });
+  const add = (player, tags) => {
+    db.upsertWallPlayer.run({ user_id: USER, player, verified: 1, label: '', added_at: Date.now() });
+    db.updateWallPlayerTax.run({ user_id: USER, player, tax: 0, tax_admin: 0, discord_id: '', label: '', dm_channels: '', ...tags });
+  };
+  add('boss', { tax_admin: 1, discord_id: '111111111111111111', dm_channels: 'raid,bans' });
+  add('bob', { tax: 1, discord_id: '222222222222222222' });
+  add('sam', { tax: 1 });
+  const session = { account: { id: 'a', username: 'wallbot' }, bot: { username: 'wallbot' }, status: 'online', sendChat() {} };
+  const wb = new WallBot({ emitToUser() {}, resolveSession: () => session });
+  wb._whisper = () => {};
+  wb._postDiscord = () => {};
+  const dms = [];
+  wb._dm = (userId, id, text, embed) => dms.push({ id, text, embed });
+  const prev = process.env.DISCORD_BOT_TOKEN;
+  process.env.DISCORD_BOT_TOKEN = 'test';
+  try {
+    wb.handleChat(USER, session, '[Boss -> me] tax 5m 24hr');
+    assert.deepEqual(dms.map((d) => d.id), ['222222222222222222'], 'only taxed players with a Discord ID, even with no webhook');
+    assert.match(dms[0].embed.description, /\$5,000,000/);
+
+    dms.length = 0;
+    wb.dmSubscribers(USER, 'raid', 'weewoo');
+    wb.dmSubscribers(USER, 'wall', 'reminder');
+    assert.deepEqual(dms.map((d) => [d.id, d.text]), [['111111111111111111', 'weewoo']]);
+  } finally {
+    if (prev === undefined) delete process.env.DISCORD_BOT_TOKEN; else process.env.DISCORD_BOT_TOKEN = prev;
+    wb.stopAll();
+    db.clearTax.run(USER);
+  }
 });

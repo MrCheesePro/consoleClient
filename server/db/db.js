@@ -337,6 +337,8 @@ db.exec(`
   addColumn('tax_admin', `tax_admin INTEGER NOT NULL DEFAULT 0`);
   addColumn('discord_id', `discord_id TEXT NOT NULL DEFAULT ''`);
   addColumn('tax_status', `tax_status TEXT NOT NULL DEFAULT ''`);
+  // Comma list of DM_CHANNELS keys (WallBot.js) this player also gets as a Discord DM.
+  addColumn('dm_channels', `dm_channels TEXT NOT NULL DEFAULT ''`);
 }
 
 // Same problem one table over: CREATE TABLE IF NOT EXISTS won't add raid_checks to a wall_stats
@@ -553,7 +555,7 @@ export const allWallCheckers = db.prepare(
 );
 
 export const listWallPlayers = db.prepare(
-  `SELECT player, display_name, verified, label, added_at, tax, tax_admin, discord_id, tax_status
+  `SELECT player, display_name, verified, label, added_at, tax, tax_admin, discord_id, tax_status, dm_channels
    FROM wall_players WHERE user_id = ? ORDER BY player ASC`
 );
 const _displayStmts = ['wall_stats', 'wall_players'].map((t) => db.prepare(
@@ -580,7 +582,8 @@ export const upsertWallPlayer = withUuid(db.prepare(`
 `));
 // ---- Tax ----
 export const updateWallPlayerTax = db.prepare(
-  `UPDATE wall_players SET tax = @tax, tax_admin = @tax_admin, discord_id = @discord_id, label = @label
+  `UPDATE wall_players SET tax = @tax, tax_admin = @tax_admin, discord_id = @discord_id, label = @label,
+     dm_channels = @dm_channels
    WHERE user_id = @user_id AND player = @player`
 );
 export const setTaxStatus = db.prepare(

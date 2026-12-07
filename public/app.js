@@ -834,6 +834,8 @@ async function patchRosterPlayer(player, patch) {
   }
 }
 
+// Mirror of DM_CHANNELS in server/bots/WallBot.js (the server drops unknown keys).
+const DM_CHANNELS = { wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims' };
 const TAX_STATUS = { '': 'not paid', claimed: 'claimed', paid: 'paid' };
 
 function renderTax() {
@@ -914,7 +916,31 @@ function renderTax() {
       no.onclick = () => wsSend({ type: 'taxDeny', player: entry.player });
       actions.append(no);
     }
-    row.append(chip('tax', 'tax'), chip('tax_admin', 'admin'), nick, discord, actions);
+    // Which bot posts this player also gets as a Discord DM (needs DISCORD_BOT_TOKEN on the server).
+    const dms = document.createElement('details');
+    dms.className = 'dm-pick';
+    const picked = new Set((entry.dm_channels || '').split(',').filter(Boolean));
+    const sum = document.createElement('summary');
+    sum.className = 'roster-badge tax-chip' + (picked.size ? ' ok' : '');
+    sum.textContent = `DMs${picked.size ? ` ${picked.size}` : ''}`;
+    sum.title = entry.discord_id ? 'Also DM these bot posts to this player' : 'Set a Discord ID first';
+    const menu = document.createElement('div');
+    menu.className = 'dm-menu';
+    dms.append(sum, menu);
+    for (const [key, text] of Object.entries(DM_CHANNELS)) {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = picked.has(key);
+      box.disabled = !entry.discord_id;
+      box.onchange = () => {
+        if (box.checked) picked.add(key); else picked.delete(key);
+        patchRosterPlayer(entry.player, { dm_channels: [...picked] });
+      };
+      label.append(box, ` ${text}`);
+      menu.append(label);
+    }
+    row.append(chip('tax', 'tax'), chip('tax_admin', 'admin'), nick, discord, dms, actions);
     list.appendChild(row);
   }
 }

@@ -440,6 +440,7 @@ export default class BotManager {
     if (claimsHook) {
       for (const { embed, ping } of factionEmbeds(info.name, events, info)) {
         this.wallBot._postDiscord(userId, claimsHook, '', embed, ping ? role : null);
+        this.wallBot.dmSubscribers(userId, 'fwatch', '', embed);
       }
     }
     if (!webhook) return msgId;
