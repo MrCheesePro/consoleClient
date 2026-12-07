@@ -13,7 +13,7 @@ const {
   default: WallBot, parseChatLine, compileTriggers, isQuietHours, normalizePlayer,
   fillPlaceholders, formatDuration, formatClock,
   RAID_OUTPOST_CLAIMED_RE, RAID_OUTPOST_LOST_RE, formatCheckBoard, cleanUuid,
-  MATCH_RE, MINOR_RE, buildMatchProfile,
+  parseMatchQuery, matchCommand, MINOR_RE, buildMatchProfile,
 } = await import('../server/bots/WallBot.js');
 
 const USER = 'local';
@@ -90,7 +90,19 @@ test('parseChatLine falls back to the default pattern when the custom one is inv
   assert.deepEqual(out, { player: 'wzul', message: 'check' });
 });
 
-// ---- compileTriggers ----
+// ---- compileTriggers / matchCommand ----
+test('trigger and command settings take one variation per line', () => {
+  const match = compileTriggers('walls\nchecked\n');
+  assert.ok(match('checked'));
+  assert.ok(match('ok walls'));
+  assert.ok(!match('wallsss'));
+  assert.equal(matchCommand('tax\ntaxes', 'Taxes 5m 24hr'), '5m 24hr');
+  assert.equal(matchCommand('tax', 'tax'), '');
+  assert.equal(matchCommand('tax', 'taxi'), null);
+  assert.equal(matchCommand('', 'tax'), null);
+  assert.equal(matchCommand('find me\nfind me a', 'find me a goth'), 'goth');
+});
+
 
 test('compileTriggers matches every word in a comma list', () => {
   const match = compileTriggers('check, checked, walls, wall');
@@ -1890,9 +1902,10 @@ test('fetchBanPage: sends env cookie + UA, keeps CSRF-TOKEN fresh, reports Cloud
 });
 
 test('find me: parses the ask, refuses minors, keeps ages 21+', () => {
-  assert.equal(MATCH_RE.exec('find me a goth mommy')[1], 'goth mommy');
-  assert.equal(MATCH_RE.exec('Find me an abg!')[1], 'abg');
-  assert.equal(MATCH_RE.exec('walls'), null);
+  assert.equal(parseMatchQuery('find me a goth mommy'), 'goth mommy');
+  assert.equal(parseMatchQuery('Find me an abg!'), 'abg');
+  assert.equal(parseMatchQuery('walls'), '');
+  assert.equal(parseMatchQuery('get me a goth mommy', 'find me\nget me'), 'goth mommy');
   for (const q of ['teen goth', 'schoolgirl', '16 year old', 'young abg', 'loli']) assert.ok(MINOR_RE.test(q), q);
   for (const q of ['goth mommy', 'abg', 'tall guy', '25 year old e-girl']) assert.ok(!MINOR_RE.test(q), q);
   for (const r of [0, 0.5, 0.9999]) {

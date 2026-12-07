@@ -43,7 +43,8 @@
         <button class="tab" data-view="reports" aria-selected="false"><span class="num" aria-hidden="true">四</span><span>Reports</span></button>
         <button class="tab" data-view="matches" aria-selected="false"><span class="num" aria-hidden="true">五</span><span>Matches</span></button>
         <button class="tab" data-view="factions" aria-selected="false"><span class="num" aria-hidden="true">六</span><span>Factions</span></button>
-        <button class="tab" data-view="settings" aria-selected="false"><span class="num" aria-hidden="true">七</span><span>Settings</span></button>
+        <button class="tab" data-view="commands" aria-selected="false"><span class="num" aria-hidden="true">七</span><span>Commands</span></button>
+        <button class="tab" data-view="settings" aria-selected="false"><span class="num" aria-hidden="true">八</span><span>Settings</span></button>
       </nav>
       <div class="topbar-end">
         <div class="conn">
@@ -122,9 +123,17 @@
         </div>
       </section>
 
+      <section class="vh" data-for="commands">
+        <div class="vh-text">
+          <p class="kicker">七 · Commands</p>
+          <h2 class="vh-title">Commands</h2>
+          <p class="vh-sentence">Everything players can whisper the bot. Each line in a box is one way to say it; edits save as you type.</p>
+        </div>
+      </section>
+
       <section class="vh" data-for="settings">
         <div class="vh-text">
-          <p class="kicker">六 · Settings</p>
+          <p class="kicker">八 · Settings</p>
           <h2 class="vh-title">Settings</h2>
           <p class="vh-sentence">How the bots connect, what they do while you're away, and where they report.</p>
         </div>
@@ -332,7 +341,7 @@
                       </div>
                       <div class="field">
                         <label class="field-label">Check triggers</label>
-                        <input class="text-input" placeholder="walls, check" data-setting="wall_trigger" />
+                        <a class="link-btn" href="#commands">Edit in Commands</a>
                       </div>
                       <label class="toggle-row"><button class="toggle" data-setting="wall_to_minecraft" aria-pressed="false"></button><span>Send to Minecraft</span></label>
                     </div>
@@ -428,7 +437,7 @@
                       </div>
                       <div class="field">
                         <label class="field-label">Raid Outpost check triggers</label>
-                        <input class="text-input" placeholder="raid" data-setting="raid_outpost_trigger" />
+                        <a class="link-btn" href="#commands">Edit in Commands</a>
                       </div>
                       <label class="toggle-row"><button class="toggle" data-setting="grace_period" aria-pressed="false"></button><span>Grace period (outpost only)</span></label>
                     </div>
@@ -512,11 +521,11 @@
                       </div>
                       <div class="field">
                         <label class="field-label">Weewoo on triggers</label>
-                        <input class="text-input" placeholder="weewoo" data-setting="raid_trigger" />
+                        <a class="link-btn" href="#commands">Edit in Commands</a>
                       </div>
                       <div class="field">
                         <label class="field-label">Weewoo off triggers</label>
-                        <input class="text-input" placeholder="weeoff, raidoff" data-setting="raid_off_trigger" />
+                        <a class="link-btn" href="#commands">Edit in Commands</a>
                       </div>
                     </div>
                   </div>
@@ -925,6 +934,97 @@
         </div>
 
         <!-- ============ Settings ============ -->
+        <!-- ============ Commands ============ -->
+        <div id="view-commands" class="view hidden">
+          <div class="ledger">
+            <div class="ledger-row">
+              <div class="ledger-meta"><h4>Checks</h4><p>Fire when any line is a <b>whole word anywhere</b> in the whisper. A box holding just <code>/regex/</code> is read as one regex. Empty box = off.</p></div>
+              <div class="ledger-fields form-grid">
+                <div class="field span-full">
+                  <label class="field-label">Wall check <span class="label-sub">verified if required</span></label>
+                  <p class="hint">Logs a wall check and resets the reminder. <code>walls raid</code> in one message logs both checks.<br><code>walls</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="wall_trigger"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Raid Outpost check <span class="label-sub">verified if required</span></label>
+                  <p class="hint">Logs an outpost check while the outpost is ours or being fought over.<br><code>raid</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="raid_outpost_trigger"></textarea>
+                </div>
+              </div>
+            </div>
+            <div class="ledger-row">
+              <div class="ledger-meta"><h4>Weewoo</h4><p>Same matching as checks: any line, anywhere in the whisper. Keep "raid" out of these or every outpost check sounds the alarm.</p></div>
+              <div class="ledger-fields form-grid">
+                <div class="field span-full">
+                  <label class="field-label">Weewoo on <span class="label-sub">verified if required</span></label>
+                  <p class="hint">Starts the raid alarm: repeats in chat and Discord until turned off.<br><code>weewoo</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="raid_trigger"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Weewoo off <span class="label-sub">verified if required</span></label>
+                  <p class="hint">Stops the raid alarm.<br><code>weeoff</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="raid_off_trigger"></textarea>
+                </div>
+              </div>
+            </div>
+            <div class="ledger-row">
+              <div class="ledger-meta"><h4>Players</h4><p>These must <b>start</b> the whisper; anything after is the argument. Empty box = command off.</p></div>
+              <div class="ledger-fields form-grid">
+                <div class="field span-full">
+                  <label class="field-label">Verify <span class="label-sub">anyone</span></label>
+                  <p class="hint">Correct password whispers back a 6-digit code; the code (within 15 min) puts them on the roster.<br><code>verify &lt;password&gt;  ·  verify &lt;code&gt;</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_verify"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Report <span class="label-sub">verified (Reports view switch)</span></label>
+                  <p class="hint">Whispers back a one-time report form link.<br><code>report</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_report"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Find me <span class="label-sub">verified only</span></label>
+                  <p class="hint">Posts a made-up dating card to the match webhook.<br><code>find me a goth mommy</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_match"></textarea>
+                </div>
+              </div>
+            </div>
+            <div class="ledger-row">
+              <div class="ledger-meta"><h4>Tax</h4><p>Must start the whisper. Admins are the roster players tagged <b>tax admin</b> in Wall Bot › Tax; non-admins get no reply.</p></div>
+              <div class="ledger-fields form-grid">
+                <div class="field span-full">
+                  <label class="field-label">Tax <span class="label-sub">taxed players / admins</span></label>
+                  <p class="hint">Alone or <code>status</code>: amount, time left and your status. Admins: start a tax, or <code>end</code> it.<br><code>tax  ·  tax 5m 24hr  ·  tax end</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_tax"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Paid <span class="label-sub">taxed players</span></label>
+                  <p class="hint">Claims you paid (and for the named players); every admin is asked to confirm.<br><code>paid  ·  paid bob sam</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_paid"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Pending <span class="label-sub">admins</span></label>
+                  <p class="hint">Lists who claimed and is waiting on confirmation.<br><code>pending</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_pending"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Unpaid <span class="label-sub">admins</span></label>
+                  <p class="hint">Lists everyone not confirmed yet.<br><code>unpaid</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_unpaid"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Confirm <span class="label-sub">admins</span></label>
+                  <p class="hint">Marks claimed players paid.<br><code>confirm bob sam</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_confirm"></textarea>
+                </div>
+                <div class="field span-full">
+                  <label class="field-label">Deny <span class="label-sub">admins</span></label>
+                  <p class="hint">Rejects a claim; the player is back to unpaid.<br><code>deny bob</code></p>
+                  <textarea class="text-input" rows="3" spellcheck="false" placeholder="one per line" data-setting="cmd_deny"></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div id="view-settings" class="view hidden">
           <div class="split">
             <nav class="index" aria-label="Settings sections" data-sections="settings">

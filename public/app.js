@@ -63,7 +63,7 @@ async function showApp() {
 // Both views live in the same document; only their visibility changes, so one WebSocket and
 // one copy of the render code serve both. The hash is the single source of truth for which
 // view is active — tabs set it, and the hashchange handler does the switching.
-const VIEWS = ['bots', 'wall', 'console', 'reports', 'matches', 'factions', 'settings'];
+const VIEWS = ['bots', 'wall', 'console', 'reports', 'matches', 'factions', 'commands', 'settings'];
 const VIEW_TITLES = {
   bots: 'Accounts',
   wall: 'Wall Bot',
@@ -71,6 +71,7 @@ const VIEW_TITLES = {
   reports: 'Reports',
   matches: 'Matches',
   factions: 'Factions',
+  commands: 'Commands',
   settings: 'Settings',
 };
 const VIEW_SUBS = {
@@ -80,6 +81,7 @@ const VIEW_SUBS = {
   reports: 'Anonymous player reports and where they go.',
   matches: 'Fictional "find me" dating cards and where they go.',
   factions: 'Who is online in the factions you watch, and their claims.',
+  commands: 'Every whisper the bot answers, and the words for each.',
   settings: 'Connection routing, login macros, and automation behavior.',
 };
 // Console and Settings want the full width; the status rail only belongs beside the other two.

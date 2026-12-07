@@ -6,7 +6,7 @@ Guidance for working in this repo. Keep it current when structure or conventions
 
 A single-page web control panel for running Minecraft AFK bots via
 [mineflayer](https://github.com/PrismarineJS/mineflayer). Node/Express backend + a
-vanilla-JS SPA. UI views: **Accounts · Wall Bot · Console · Reports · Matches · Factions · Settings**. State lives in a
+vanilla-JS SPA. UI views: **Accounts · Wall Bot · Console · Reports · Matches · Factions · Commands · Settings**. State lives in a
 local SQLite file; bot chat/status stream to the browser over one WebSocket.
 
 ## Commands
@@ -116,6 +116,13 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   resolve to `DM_CHAT_PATTERN` / `PUBLIC_CHAT_PATTERN` in `WallBot.js`, anything else is used as a
   regex. Group 1 must capture the player, group 2 the message. DM mode is the default so a trigger
   requires a deliberate whisper rather than any word said in public chat.
+- **Commands view** lists every whisper the bot answers, one `textarea[data-setting]` per command, one
+  variation per line (commas still work). Check/weewoo triggers (`wall_trigger`, `raid_outpost_trigger`,
+  `raid_trigger`, `raid_off_trigger`) match a whole word anywhere via `compileTriggers`; the `cmd_*`
+  settings (`COMMAND_DEFAULTS` in `db.js`: verify, report, find me, tax, paid, pending, unpaid, confirm,
+  deny) must **start** the whisper via `matchCommand`, which returns the arguments. Blank = command off;
+  a missing key (`undefined`) falls back to the default. Those settings are edited only there: a
+  single-line `<input>` would strip the newlines.
 - The bot's outgoing whispers render as `[me -> player]`, the mirror of the `[player -> me]` DM
   pattern, so they can't parse as inbound and loop. Don't "improve" that regex to match both
   directions.

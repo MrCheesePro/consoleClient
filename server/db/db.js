@@ -42,6 +42,12 @@ export const DISCORD_RAID_OUTPOST_DEFAULT =
   'Raid Minutes Unchecked: **{raidMinutes}**\nLast Checker: **{raidPlayer}** (Total Raid Checks: {raidChecks})';
 
 export const WALL_TRIGGER_DEFAULT = 'walls, check';
+// Words that start each whispered command, one variation per line (Commands view). Blank = off.
+export const COMMAND_DEFAULTS = {
+  cmd_verify: 'verify', cmd_report: 'report', cmd_match: 'find me',
+  cmd_tax: 'tax', cmd_paid: 'paid', cmd_pending: 'pending', cmd_unpaid: 'unpaid',
+  cmd_confirm: 'confirm', cmd_deny: 'deny',
+};
 export const RAID_TRIGGER_DEFAULT = 'weewoo';
 
 db.exec(`
@@ -294,6 +300,13 @@ db.exec(`
   addColumn('fwatch_discord_webhook', `fwatch_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('fwatch_claims_discord_webhook', `fwatch_claims_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('ping_fwatch_claims', `ping_fwatch_claims INTEGER NOT NULL DEFAULT 0`);
+  if (!cols.has('cmd_verify')) {
+    // First boot with the Commands view: show existing trigger lists one per line.
+    for (const k of ['wall_trigger', 'raid_trigger', 'raid_off_trigger', 'raid_outpost_trigger']) {
+      db.exec(`UPDATE settings SET ${k} = replace(replace(${k}, ', ', char(10)), ',', char(10)) WHERE ${k} NOT LIKE '/%'`);
+    }
+  }
+  for (const [k, v] of Object.entries(COMMAND_DEFAULTS)) addColumn(k, `${k} TEXT NOT NULL DEFAULT '${v}'`);
   addColumn('raid_outpost_combined_message', `raid_outpost_combined_message TEXT NOT NULL DEFAULT '${RAID_OUTPOST_COMBINED_DEFAULT}'`);
 }
 
@@ -451,6 +464,7 @@ const SETTINGS_FIELDS = [
   'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw',
   'tax_discord_webhook', 'tax_log_discord_webhook',
   'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'fwatch_claims_discord_webhook', 'ping_fwatch_claims',
+  ...Object.keys(COMMAND_DEFAULTS),
 ];
 
 export function updateSettings(userId, patch) {

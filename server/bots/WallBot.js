@@ -5,7 +5,7 @@ import {
   listWallPlayers, getWallPlayer, upsertWallPlayer, setDisplayName, missingDisplayNames, lastWallChecker, lastRaidChecker, linkPlayerUuid,
   setTaxStatus, resetTaxStatuses, saveTax, setTaxReminderAt, clearTax, setPostedBans, DEFAULT_USER_ID,
   CHECK_DEFAULT, DISCORD_REMINDER_DEFAULT, DISCORD_RAID_DEFAULT,
-  RAID_OUTPOST_REMINDER_DEFAULT, DISCORD_RAID_OUTPOST_DEFAULT,
+  RAID_OUTPOST_REMINDER_DEFAULT, DISCORD_RAID_OUTPOST_DEFAULT, COMMAND_DEFAULTS,
 } from '../db/db.js';
 import { issueReportToken, reportUrl } from '../report.js';
 
@@ -65,12 +65,32 @@ const BAN_TRACK_MS = 90 * 24 * 3600e3;
 const BAN_LOOKBACK_MS = 10 * 60 * 1000; // only bans this close to the Shiva line count as new
 // "find me a goth mommy" -> a fictional profile card in Discord. Never a real person: the name and
 // age are made up here, and the only picture is the requester's own Minecraft head.
-export const MATCH_RE = /^\s*find\s+me\s+(?:an?\s+|some\s+)?(.{1,60}?)[\s.!?]*$/i;
 // Anything that reads as asking for a minor is dropped silently. Bare numbers under 18 count too.
 /** The cleaned-up ask from a "find me ..." message, or '' when the message isn't one. */
-export function parseMatchQuery(message) {
-  const m = MATCH_RE.exec(message);
+export function parseMatchQuery(message, aliases = COMMAND_DEFAULTS.cmd_match) {
+  const rest = matchCommand(aliases, message);
+  const m = rest && /^(?:an?\s+|some\s+)?(.{1,60}?)[\s.!?]*$/i.exec(rest);
   return m ? m[1].replace(/[`*_~|<>@#]/g, '').trim() : '';
+}
+
+/** Variations of one setting: one per line, commas work too. */
+export function commandWords(text) {
+  return String(text ?? '').split(/[,\n]/).map((w) => w.trim()).filter(Boolean);
+}
+
+/**
+ * Does `message` start with one of the command's variations (`cmd_*` setting)? Returns the rest of
+ * the message (the arguments, '' when none), or null. Longest variation wins, so "tax end" can be
+ * its own word beside "tax". Case-insensitive; blank setting = command off.
+ */
+export function matchCommand(aliases, message) {
+  const text = String(message ?? '').trim();
+  const words = commandWords(aliases).sort((a, b) => b.length - a.length);
+  for (const w of words) {
+    const m = new RegExp(`^${escapeRegExp(w).replace(/\s+/g, '\\s+')}(?![\\w])\\s*(.*)$`, 'is').exec(text);
+    if (m) return m[1].trim();
+  }
+  return null;
 }
 export const MINOR_RE = /\b(?:teens?|teenage(?:r|rs)?|young(?:er)?|kids?|child(?:ren)?|minors?|underage|jailbait|loli(?:ta)?|shota|school\s*(?:girl|boy)s?|(?:high|middle)\s*school(?:er)?|pre-?teens?|bab(?:y|ies)|little|petite|tiny|[0-9]|1[0-7])\b/i;
 // One entry per vibe: the stereotypical common names for it (f = women, m = men) and Hinge-style
@@ -862,7 +882,7 @@ export function parseChatLine(text, pattern) {
 }
 
 /**
- * Build a matcher from a trigger setting. Accepts either a comma-separated word list
+ * Build a matcher from a trigger setting. Accepts either a word list (one per line or commas)
  * (`check, checked, walls`) matched on whole-word boundaries, or a `/regex/flags` literal.
  * A regex that doesn't compile falls back to reading the value as a word list.
  * Always case-insensitive. An empty setting matches nothing.
@@ -878,7 +898,7 @@ export function compileTriggers(text) {
     } catch { /* not a usable regex — fall through and read it as a word list */ }
   }
 
-  const words = raw.split(',').map((w) => w.trim()).filter(Boolean);
+  const words = commandWords(raw);
   if (!words.length) return () => false;
   // Hand-rolled boundaries instead of \b so trigger words containing punctuation still work.
   const re = new RegExp(`(?:^|[^\\w])(?:${words.map(escapeRegExp).join('|')})(?![\\w])`, 'i');
@@ -1217,10 +1237,10 @@ export default class WallBot {
    * the lookup is keyed by whoever sent the message, and the server is what decides that name.
    */
   _handleVerify(userId, settings, player, message) {
-    const m = /^\s*verify\b\s*(.*)$/i.exec(message);
-    if (!m) return false;
-
-    const supplied = m[1].trim();
+    const aliases = settings.cmd_verify ?? COMMAND_DEFAULTS.cmd_verify;
+    const supplied = matchCommand(aliases, message);
+    if (supplied === null) return false;
+    const word = commandWords(aliases)[0];
     const password = String(settings.wall_verify_password || '').trim();
     const state = this._stateFor(userId);
     const now = Date.now();
@@ -1239,7 +1259,7 @@ export default class WallBot {
 
     // Asking without an argument is a help request, not a guess — don't spend an attempt on it.
     if (!supplied) {
-      this._whisper(userId, player, 'Message me "verify <password>" with the faction password.');
+      this._whisper(userId, player, `Message me "${word} <password>" with the faction password.`);
       return true;
     }
 
@@ -1282,7 +1302,7 @@ export default class WallBot {
         this._console(userId, `Verification code issued to ${player}.`);
       }
       const mins = Math.max(1, Math.round((pending.expiresAt - now) / 60000));
-      this._whisper(userId, player, `Your code is ${pending.code} — message me "verify ${pending.code}" within ${mins} minute${mins === 1 ? '' : 's'}.`);
+      this._whisper(userId, player, `Your code is ${pending.code} — message me "${word} ${pending.code}" within ${mins} minute${mins === 1 ? '' : 's'}.`);
       return true;
     }
 
@@ -1300,7 +1320,7 @@ export default class WallBot {
    * is recorded with the ticket in the panel; Discord only ever sees the ticket number.
    */
   _handleReport(userId, settings, player, message) {
-    if (!/^\s*report\b/i.test(message)) return false;
+    if (matchCommand(settings.cmd_report ?? COMMAND_DEFAULTS.cmd_report, message) === null) return false;
     if (!process.env.PUBLIC_URL || !settings.report_discord_webhook) {
       this._notifyOnce(userId, player, 'Anonymous reports are not set up.');
       return true;
@@ -1338,7 +1358,7 @@ export default class WallBot {
    */
   _handleMatch(userId, settings, player, message) {
     const webhook = settings.match_discord_webhook;
-    const query = webhook && parseMatchQuery(message);
+    const query = webhook && parseMatchQuery(message, settings.cmd_match ?? COMMAND_DEFAULTS.cmd_match);
     if (!query) return false;
     if (!getWallPlayer.get(userId, player)?.verified) {
       this._console(userId, `Ignored "find me" from unverified ${player}.`);
@@ -1406,11 +1426,14 @@ export default class WallBot {
   }
 
   _handleTax(userId, settings, player, message) {
-    const text = message.trim();
-    const m = /^(tax|paid|pending|unpaid|confirm|deny)\b\s*(.*)$/i.exec(text);
-    if (!m) return false;
-    const cmd = m[1].toLowerCase();
-    const args = m[2].trim().split(/\s+/).filter((w) => /\w/.test(w));
+    let cmd = null;
+    let rest = null;
+    for (const name of ['tax', 'paid', 'pending', 'unpaid', 'confirm', 'deny']) {
+      rest = matchCommand(settings[`cmd_${name}`] ?? COMMAND_DEFAULTS[`cmd_${name}`], message);
+      if (rest !== null) { cmd = name; break; }
+    }
+    if (!cmd) return false;
+    const args = rest.split(/\s+/).filter((w) => /\w/.test(w));
     const me = getWallPlayer.get(userId, player);
     const admin = !!me?.tax_admin;
     const tax = this._taxRow(userId);
