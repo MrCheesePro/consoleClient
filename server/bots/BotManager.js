@@ -403,11 +403,23 @@ export default class BotManager {
           continue;
         }
         const key = faction.toLowerCase();
+        // A late reply for the previous faction lands in this one's capture window; saving it
+        // here would swap the two factions' claims and members. Skip the poll instead.
+        if (info.name.toLowerCase() !== key) {
+          this.emitToUser(userId, { type: 'error', message: `Faction watch: got /f f for "${info.name}" while polling "${faction}"; skipped.` });
+          continue;
+        }
         const row = getFactionWatch.get(userId, key);
-        const prev = row ? JSON.parse(row.state) : null;
+        // A row already holding another faction's data (from before this check) reseeds silently.
+        const prev = row && row.name.toLowerCase() === key ? JSON.parse(row.state) : null;
+        // A reply cut off before its last line (Claims) would read as a mass log-off. Skip it.
+        if (prev?.claims != null && info.claims == null) {
+          this.emitToUser(userId, { type: 'error', message: `Faction watch: /f f reply for "${info.name}" was cut off; skipped.` });
+          continue;
+        }
         const { state, events } = diffFaction(prev, info, now);
         state.recent = recentActivity(prev?.recent, events, now);
-        state.msg = await this._postFactionEvents(userId, settings, info, events, state.recent, prev?.msg, now);
+        state.msg = await this._postFactionEvents(userId, settings, info, events, state.recent, row && JSON.parse(row.state).msg, now);
         upsertFactionWatch.run({
           user_id: userId, faction: key, name: info.name, state: JSON.stringify(state),
           online: JSON.stringify(Object.values(state.online)),

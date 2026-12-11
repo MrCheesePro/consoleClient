@@ -102,24 +102,36 @@ export default class BotSession {
 
   // Send a command and return the chat lines that arrive within the window.
   async runCommandCapture(command, windowMs = 4000) {
-    if (!this.bot || this.status !== 'online') return [];
-    const capture = this.captureChat(windowMs); // start listening before sending
-    this.sendChat(command);
-    return capture;
+    return this._oneCapture(() => {
+      if (!this.bot || this.status !== 'online') return [];
+      const capture = this.captureChat(windowMs); // start listening before sending
+      this.sendChat(command);
+      return capture;
+    });
+  }
+
+  // One command capture at a time per bot: /f top and /f f overlapping would each read the
+  // other's reply (a stray "Claims:" line or member list lands on the wrong faction).
+  _oneCapture(fn) {
+    const run = (this._captureChain || Promise.resolve()).then(fn);
+    this._captureChain = run.catch(() => {});
+    return run;
   }
 
   // Like runCommandCapture, but keeps each line's chat JSON so hover text (e.g. /f f member
   // tooltips) survives. `messagestr` flattens that away.
   async runCommandCaptureRich(command, windowMs = 4000) {
-    if (!this.bot || this.status !== 'online') return [];
-    const bot = this.bot;
-    const lines = [];
-    const handler = (msg) => lines.push({ text: msg.toString(), json: msg.json });
-    bot.on('message', handler);
-    this.sendChat(command);
-    await new Promise((r) => setTimeout(r, windowMs));
-    try { bot.removeListener('message', handler); } catch { /* ignore */ }
-    return lines;
+    return this._oneCapture(async () => {
+      if (!this.bot || this.status !== 'online') return [];
+      const bot = this.bot;
+      const lines = [];
+      const handler = (msg) => lines.push({ text: msg.toString(), json: msg.json });
+      bot.on('message', handler);
+      this.sendChat(command);
+      await new Promise((r) => setTimeout(r, windowMs));
+      try { bot.removeListener('message', handler); } catch { /* ignore */ }
+      return lines;
+    });
   }
 
   dropAll() {
