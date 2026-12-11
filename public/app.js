@@ -572,6 +572,15 @@ function fwatchRow(cls, ...parts) {
   return row;
 }
 
+// Drop one faction from the watch list (the same setting as the factions box above).
+function removeWatchedFaction(name) {
+  const rest = String(settings.fwatch_factions || '').split(/[\s,]+/).filter((x) => x && x.toLowerCase() !== name.toLowerCase());
+  saveSettings({ fwatch_factions: rest.join(', ') });
+  fwatch.factions = fwatch.factions.filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+  renderSettings();
+  renderFactionWatch();
+}
+
 function renderFactionWatch() {
   const list = $('fwatch-list');
   list.innerHTML = '';
@@ -583,7 +592,13 @@ function renderFactionWatch() {
   }
   for (const f of fwatch.factions) {
     const claims = f.claims == null ? '' : `${Number(f.claims).toLocaleString()}${f.maxClaims ? ` / ${Number(f.maxClaims).toLocaleString()}` : ''} claims`;
-    list.append(fwatchRow('', ['leaderboard-name', `${f.name} · ${f.online.length} online`], ['leaderboard-points', claims], ['label-sub', formatAgo(f.updatedAt)]));
+    const head = fwatchRow('', ['leaderboard-name', `${f.name} · ${f.online.length} online`], ['leaderboard-points', claims], ['label-sub', formatAgo(f.updatedAt)]);
+    const remove = document.createElement('button');
+    remove.className = 'link-btn danger';
+    remove.textContent = 'Remove';
+    remove.onclick = () => removeWatchedFaction(f.name);
+    head.append(remove);
+    list.append(head);
     for (const m of [...f.online].sort((a, b) => a.since - b.since)) {
       const badge = m.client === true ? 'Cosmic' : m.client === false ? 'no client' : '';
       const row = fwatchRow('', ['leaderboard-rank', '●'], ['leaderboard-name', m.name], ['leaderboard-points', `on ${formatSpan(Date.now() - m.since)}`]);

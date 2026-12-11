@@ -153,6 +153,8 @@ export function createApiRouter({ botManager, emitToUser }) {
     botManager.applySettings(userId);
     // Every open panel (the saver included) gets the canonical row.
     emitToUser(userId, { type: 'settings', settings: updated });
+    // The faction list view only shows listed factions: redraw it now, not at the next poll.
+    if ('fwatch_factions' in req.body) emitToUser(userId, botManager.factionWatchSnapshot(userId));
     res.json(updated);
   });
 
