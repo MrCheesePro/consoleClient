@@ -851,7 +851,7 @@ async function patchRosterPlayer(player, patch) {
 }
 
 // Mirror of DM_CHANNELS in server/bots/WallBot.js (the server drops unknown keys).
-const DM_CHANNELS = { wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims' };
+const DM_CHANNELS = { wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims', tax: 'tax' };
 const TAX_STATUS = { '': 'not paid', claimed: 'claimed', paid: 'paid' };
 /** "25m", "1.5m", "500k": mirror of shortMoney in server/bots/WallBot.js. */
 const shortMoney = (n) => {

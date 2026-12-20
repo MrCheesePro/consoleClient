@@ -139,6 +139,61 @@ it is unreachable from outside regardless, but do not open it.
 sudo ufw status
 ```
 
+## Ban feed (runs in your browser)
+
+Cloudflare blocks the VPS from reading cosmicreborn.com's bans page, so your own Chrome reads it
+and sends it to the panel. A Tampermonkey script does this every 5 minutes while a
+cosmicreborn.com tab is open. The panel then posts new bans and unbans to the ban Discord webhook.
+
+**One-time, on the VPS** — give the panel a token (any long random string) and restart:
+
+```bash
+cd ~/consoleClient
+echo "BAN_INGEST_TOKEN=$(node -e "console.log(require('crypto').randomBytes(24).toString('hex'))")" >> .env
+grep BAN_INGEST_TOKEN .env      # exactly one line; skip the echo if one is already there
+sudo systemctl restart mcafk-panel
+```
+
+Setting the token turns off the VPS's own attempts to read the page. Also fill in **Ban webhook**
+in the panel (Wall Bot → Ban Panel), or nothing gets posted.
+
+**On each computer that should run it** (Mac, PC, any number):
+
+1. Install **Tampermonkey** (by Jan Biniok) from the Chrome Web Store.
+2. `chrome://extensions` → Tampermonkey → **Details** → turn on **Allow User Scripts**
+   (older Chrome: turn on **Developer mode** at the top right instead).
+3. Log into the panel at `https://afk.joshuyk.com`.
+4. In the same browser open `https://afk.joshuyk.com/api/bans/cosmic-bans.user.js` and click
+   **Install**. It comes already filled in with the panel address and token. If it shows as plain
+   text instead, copy all of it, then Tampermonkey icon → **Create a new script** → select all,
+   paste, save.
+5. Open `https://cosmicreborn.com/punishments/bans`, log in, and leave the tab open. Click
+   **Always allow domain** when Tampermonkey asks about `afk.joshuyk.com`.
+6. `chrome://settings/performance` → **Always keep these sites active** → add `cosmicreborn.com`,
+   so Memory Saver doesn't unload the tab.
+
+**What to expect**
+
+- Other tabs or a minimized window are fine. A closed tab, quit Chrome or a sleeping computer
+  stops it; when it's back it catches up on bans still on the page (the page shows the 20 newest).
+- Several computers at once is fine: bans are never posted twice.
+- The first sync quietly records the existing bans and only posts ones from the last 10 minutes.
+- New bans show up within 5 minutes (the in-game `[SHIVA]` line no longer triggers an instant check).
+
+**Checking it**
+
+- In the cosmicreborn tab, Cmd+Option+J (PC: Ctrl+Shift+J) opens the console. The script only
+  logs errors, as `[ban feed] …`:
+  - `panel HTTP 401` — the script's token doesn't match the VPS's `BAN_INGEST_TOKEN`
+    (or Caddy `basic_auth` is on). Reinstall the script from step 4.
+  - `panel HTTP 404` — the VPS is running old code: `git pull` and restart.
+  - `panel unreachable` — the panel is down.
+  - `/punishments/bans: HTTP 403` — Cloudflare is challenging your browser; reload the tab.
+- On the VPS: `sudo journalctl -u mcafk-panel -f` shows the panel's own log.
+
+**Changing the token**: edit `BAN_INGEST_TOKEN` in the VPS `.env`, restart, then reinstall the
+script on every computer (step 4).
+
 ## Updating after a push to GitHub
 
 ```bash

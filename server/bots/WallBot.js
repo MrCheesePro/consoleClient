@@ -41,7 +41,7 @@ const NOTICE_COOLDOWN_MS = 60 * 1000;  // how often one player can be told to ve
 const RECENT_SENT_MAX = 20;            // echo-suppression ring size
 /** What a roster player can tick to also get as a Discord DM (key -> panel label). */
 export const DM_CHANNELS = {
-  wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims',
+  wall: 'reminders', check: 'checks', raid: 'weewoo', raid_outpost: 'outpost', bans: 'bans', fwatch: 'faction claims', tax: 'tax',
 };
 const TAX_REMINDER_MS = 12 * HOUR_MS;  // how often a running tax re-pings whoever hasn't paid
 export const TAX_GRACE_MS = 24 * HOUR_MS; // after the due time: still the base amount, then the late amount
@@ -1875,7 +1875,7 @@ export default class WallBot {
     }[kind];
     if (!description) return;
     for (const r of rows) {
-      if (r.discord_id) this._dm(userId, r.discord_id, '', { color: COLOR_TAX, title: kind === 'overdue' ? '🚨 Tax overdue' : '💰 Faction tax', description });
+      if (r.discord_id && r.dm_channels?.split(',').includes('tax')) this._dm(userId, r.discord_id, '', { color: COLOR_TAX, title: kind === 'overdue' ? '🚨 Tax overdue' : '💰 Faction tax', description });
     }
   }
 

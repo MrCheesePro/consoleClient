@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { router as authRouter, requireAuth } from './auth/siteAuth.js';
 import { createApiRouter } from './api.js';
 import { createReportRouter } from './report.js';
+import { createDiscordRouter, registerPurgeCommand } from './discordPurge.js';
 import BotManager from './bots/BotManager.js';
 import Hub from './ws/hub.js';
 import { DEFAULT_USER_ID } from './db/db.js';
@@ -36,6 +37,9 @@ app.post('/ingest/bans', express.json({ limit: '5mb' }), async (req, res) => {
   const lookup = await botManager.wallBot.ingestBans(DEFAULT_USER_ID, bans, lookups && typeof lookups === 'object' ? lookups : {});
   res.json({ lookup });
 });
+// Discord `/purge` slash command. Signed by Discord, not the panel login; needs the raw body to
+// check the signature, so it sits before the JSON parser too.
+app.use('/discord', createDiscordRouter());
 app.use(express.json());
 
 const sessionParser = session({
@@ -79,4 +83,5 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`MC AFK console client listening on ${HOST}:${PORT}`);
+  registerPurgeCommand();
 });

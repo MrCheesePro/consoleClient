@@ -2457,7 +2457,7 @@ test('factionListEmbed: live list with recent activity; factionEmbeds: one pingi
   assert.equal(factionPreview('Silence').length, 3);
 });
 
-test('discord DMs: tax start DMs linked taxed players, other posts only to opted-in channels', () => {
+test('discord DMs: tax start DMs only taxed players who opted in, other posts only to opted-in channels', () => {
   clearWallTables();
   clearTaxes();
   db.updateSettings(USER, { wall_enabled: 1, wall_require_verified: 1, wall_chat_pattern: 'dm', wall_to_minecraft: 1, tax_discord_webhook: '' , wall_discord_webhook: '' });
@@ -2466,7 +2466,8 @@ test('discord DMs: tax start DMs linked taxed players, other posts only to opted
     db.updateWallPlayerTax.run({ user_id: USER, player, tax: 0, tax_admin: 0, discord_id: '', label: '', dm_channels: '', ...tags });
   };
   add('boss', { tax_admin: 1, discord_id: '111111111111111111', dm_channels: 'raid,bans' });
-  add('bob', { tax: 1, discord_id: '222222222222222222' });
+  add('bob', { tax: 1, discord_id: '222222222222222222', dm_channels: 'tax' });
+  add('al', { tax: 1, discord_id: '333333333333333333' }); // linked but tax DMs off
   add('sam', { tax: 1 });
   const session = { account: { id: 'a', username: 'wallbot' }, bot: { username: 'wallbot' }, status: 'online', sendChat() {} };
   const wb = new WallBot({ emitToUser() {}, resolveSession: () => session });
@@ -2478,7 +2479,7 @@ test('discord DMs: tax start DMs linked taxed players, other posts only to opted
   process.env.DISCORD_BOT_TOKEN = 'test';
   try {
     wb.handleChat(USER, session, '[Boss -> me] tax 5m 24hr');
-    assert.deepEqual(dms.map((d) => d.id), ['222222222222222222'], 'only taxed players with a Discord ID, even with no webhook');
+    assert.deepEqual(dms.map((d) => d.id), ['222222222222222222'], 'only taxed players who ticked tax DMs, even with no webhook');
     assert.match(dms[0].embed.description, /\$5,000,000/);
 
     dms.length = 0;
@@ -2490,4 +2491,19 @@ test('discord DMs: tax start DMs linked taxed players, other posts only to opted
     wb.stopAll();
     clearTaxes();
   }
+});
+
+test('planDeletes: filters, skips pins, splits bulk vs old', async () => {
+  const { planDeletes } = await import('../server/discordPurge.js');
+  const now = Date.now();
+  const sf = (ms) => String(BigInt(ms - 1420070400000) << 22n);
+  const msgs = [
+    { id: sf(now - 1000), author: { id: 'a' } },
+    { id: sf(now - 2000), author: { id: 'b', bot: true }, webhook_id: 'w' },
+    { id: sf(now - 3000), author: { id: 'a' }, pinned: true },
+    { id: sf(now - 20 * 86400000), author: { id: 'a' } },
+  ];
+  assert.deepEqual(planDeletes(msgs, { count: 10, now }), { bulk: [msgs[0].id, msgs[1].id], single: [msgs[3].id] });
+  assert.deepEqual(planDeletes(msgs, { count: 1, userId: 'a', now }), { bulk: [msgs[0].id], single: [] });
+  assert.deepEqual(planDeletes(msgs, { count: 10, botPosts: true, now }), { bulk: [msgs[1].id], single: [] });
 });
