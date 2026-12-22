@@ -227,6 +227,10 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   serves the script with `PANEL`, `TOKEN` and `@connect` filled in, so a new browser installs it from
   the panel; never commit a filled-in copy. The Shiva line can't trigger a fetch in this mode. Settings + static ban/unban previews live in the Wall Bot view's **Ban Panel** section (`data-section-panel="bans"`). Never returns early from `handleChat`. Duration shows `Permanent`, or the length plus
   a `<t:…:R>` countdown to the site's expiry time.
+- **Fishing bubbles** (`_handleFishing`, Wall Bot view **Fishing** section): `BUBBLE_RE` ("A Fishing Bubble has
+  formed in /x!") arms a 10s window; the next `BUBBLE_LOC_RE` line ("Location: 32x 40y -75z - pops in 30m") is
+  posted (`fishingEmbed`) to `fishing_discord_webhook` only when `inPveZone`: **x >= 169 and z >= 116**, both.
+  Anything else is PvP and stays quiet. Blank webhook = off, no fallback. Wall account only, like every broadcast.
 - **Find me**: a whisper matching `MATCH_RE` (`find me a goth mommy`) posts a fictional profile card to
   `match_discord_webhook` (blank = off, no fallback). **Verified only, always** (ignores
   `wall_require_verified`); unverified or `MINOR_RE` hits get no reply. Verified gets `bet that broski`.

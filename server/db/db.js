@@ -126,6 +126,7 @@ db.exec(`
     report_discord_webhook TEXT NOT NULL DEFAULT '',
     ban_discord_webhook   TEXT NOT NULL DEFAULT '',
     match_discord_webhook TEXT NOT NULL DEFAULT '',
+    fishing_discord_webhook TEXT NOT NULL DEFAULT '',
     match_nsfw            INTEGER NOT NULL DEFAULT 0,
     reports_enabled       INTEGER NOT NULL DEFAULT 1,
     reports_verified_only INTEGER NOT NULL DEFAULT 1,
@@ -289,6 +290,7 @@ db.exec(`
   addColumn('report_discord_webhook', `report_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('ban_discord_webhook', `ban_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('match_discord_webhook', `match_discord_webhook TEXT NOT NULL DEFAULT ''`);
+  addColumn('fishing_discord_webhook', `fishing_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('match_nsfw', `match_nsfw INTEGER NOT NULL DEFAULT 0`);
   addColumn('reports_enabled', `reports_enabled INTEGER NOT NULL DEFAULT 1`);
   addColumn('reports_verified_only', `reports_verified_only INTEGER NOT NULL DEFAULT 1`);
@@ -513,7 +515,7 @@ const SETTINGS_FIELDS = [
   'raid_outpost_reminder_message', 'raid_outpost_combined_message',
   'raid_outpost_discord_webhook', 'report_discord_webhook', 'reports_enabled', 'reports_verified_only',
   'discord_ping_role', 'ping_weewoo', 'ping_raid_outpost', 'wall_board_sort',
-  'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw',
+  'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw', 'fishing_discord_webhook',
   'tax_discord_webhook', 'tax_log_discord_webhook',
   'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'fwatch_claims_discord_webhook', 'ping_fwatch_claims',
   ...Object.keys(COMMAND_DEFAULTS),

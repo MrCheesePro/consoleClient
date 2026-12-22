@@ -2507,3 +2507,29 @@ test('planDeletes: filters, skips pins, splits bulk vs old', async () => {
   assert.deepEqual(planDeletes(msgs, { count: 1, userId: 'a', now }), { bulk: [msgs[0].id], single: [] });
   assert.deepEqual(planDeletes(msgs, { count: 10, botPosts: true, now }), { bulk: [msgs[1].id], single: [] });
 });
+
+test('fishing bubbles: PvE needs x >= 169 AND z >= 116, and the Location line parses', async () => {
+  const { inPveZone, BUBBLE_RE, BUBBLE_LOC_RE } = await import('../server/bots/WallBot.js');
+  assert.ok(inPveZone(169, 116));
+  assert.ok(inPveZone(441, 369));
+  assert.ok(!inPveZone(32, -75));
+  assert.ok(!inPveZone(168, 200));
+  assert.ok(!inPveZone(300, 115));
+  assert.equal(BUBBLE_RE.exec('˚∘˙○˚ A Fishing Bubble has formed in /ruins! ˚○˙∘˚')[1], '/ruins');
+  assert.deepEqual(BUBBLE_LOC_RE.exec('Location: 32x 40y -75z - pops in 30m').slice(1), ['32', '40', '-75', '30']);
+});
+
+test('fishing bubbles: only a PvE bubble right after its "formed" line posts', () => {
+  const wb = new WallBot({});
+  const posts = [];
+  wb._postDiscord = (u, hook, text, embed) => posts.push(embed);
+  const s = { fishing_discord_webhook: 'https://x' };
+  wb._handleFishing(USER, s, 'Location: 250x 40y 300z - pops in 30m', 0); // no bubble line first
+  wb._handleFishing(USER, s, 'A Fishing Bubble has formed in /ruins!', 0);
+  wb._handleFishing(USER, s, 'Location: 32x 40y -75z - pops in 30m', 1000); // PvP
+  wb._handleFishing(USER, s, 'A Fishing Bubble has formed in /ruins!', 2000);
+  wb._handleFishing(USER, s, 'Location: 250x 40y 300z - pops in 30m', 3000); // PvE
+  wb.stopAll();
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].description, /\/ruins/);
+});

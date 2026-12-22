@@ -214,6 +214,7 @@
               <button class="ix" data-section="players" aria-pressed="false"><span class="n" aria-hidden="true">四</span><span class="ix-text"><span class="lbl">Players</span><span class="hint-sm">who may check</span></span></button>
               <button class="ix" data-section="tax" aria-pressed="false"><span class="n" aria-hidden="true">五</span><span class="ix-text"><span class="lbl">Tax</span><span class="hint-sm">who owes</span></span></button>
               <button class="ix" data-section="bans" aria-pressed="false"><span class="n" aria-hidden="true">六</span><span class="ix-text"><span class="lbl">Ban Panel</span><span class="hint-sm">bans · unbans</span></span></button>
+              <button class="ix" data-section="fishing" aria-pressed="false"><span class="n" aria-hidden="true">七</span><span class="ix-text"><span class="lbl">Fishing</span><span class="hint-sm">PvE bubbles</span></span></button>
             </nav>
 
             <div class="content">
@@ -768,6 +769,51 @@
                             <div class="dp-field"><div class="dp-field-k">Duration</div><div>7 Days</div></div>
                             <div class="dp-field"><div class="dp-field-k">Banned</div><div><span class="dp-time">November 24, 2026 9:14 PM</span></div></div>
                             <div class="dp-field"><div class="dp-field-k">Noticed</div><div><span class="dp-time">2 minutes ago</span></div></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    </details>
+                  </div>
+                </div>
+              </section>
+
+              <section class="section" data-section-panel="fishing" hidden>
+                <div class="section-head">
+                  <div>
+                    <h3 class="section-title">Fishing</h3>
+                    <p class="section-desc">Tell Discord when a fishing bubble forms in the PvE zone.</p>
+                  </div>
+                  <details class="howto">
+                    <summary>How this works</summary>
+                    <p class="hint">When the server announces "A Fishing Bubble has formed" and then its <code>Location:</code> line,
+                      the bot checks the coordinates. The PvE zone is the corner where <strong>x is 169 or more and z is 116 or more</strong>;
+                      both must be true. Anywhere else is PvP and posts nothing.</p>
+                  </details>
+                </div>
+                <div class="ledger">
+                  <div class="ledger-row">
+                    <div class="ledger-meta"><h4>Discord</h4><p>Blank turns fishing alerts off. It does not fall back to the wall webhook.</p></div>
+                    <div class="ledger-fields form-grid">
+                      <div class="field span-full">
+                        <label class="field-label">Fishing webhook</label>
+                        <input class="text-input" type="url" placeholder="https://discord.com/api/webhooks/..." data-setting="fishing_discord_webhook" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="ledger-row wide-ledger">
+                    <div class="ledger-meta"><h4>On Discord</h4><p>What the post looks like, with sample values. The pop time counts down live in Discord.</p></div>
+                    <details class="howto preview-drop">
+                    <summary>Discord preview</summary>
+                    <div class="discord-preview" aria-label="Discord fishing bubble post example">
+                      <div class="dp-item">
+                        <div class="dp-caption"><span class="dp-name">Fishing bubble</span><span class="dp-where">fishing webhook · bubble in the PvE zone</span></div>
+                        <div class="dp-embed tax-embed">
+                          <div class="dp-title">🎣 Fishing bubble in the PvE zone</div>
+                          <div class="dp-desc">A fishing bubble just formed in /ruins. Hop on and use it before it pops <span class="dp-time">in 30 minutes</span>!</div>
+                          <div class="dp-fields">
+                            <div class="dp-field"><div class="dp-field-k">Location</div><div>250x 40y 300z</div></div>
+                            <div class="dp-field"><div class="dp-field-k">Pops</div><div><span class="dp-time">3:09 PM</span></div></div>
                           </div>
                         </div>
                       </div>

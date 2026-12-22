@@ -62,6 +62,26 @@ export const RAID_OUTPOST_STARTED_RE = /A RAID OUTPOST HAS STARTED!/i;
 // we haven't posted yet. Unanchored, like the outpost regexes, so a server prefix doesn't break it.
 export const SHIVA_RE = /\[SHIVA\]\s*A player was banned/i;
 export const BANS_URL = 'https://cosmicreborn.com/punishments/bans';
+// Fishing bubble broadcast: two lines, the "formed" one then its "Location:" one. Only bubbles in the
+// PvE corner of the map (x >= 169 AND z >= 116) are posted; anywhere else is PvP and stays quiet.
+export const BUBBLE_RE = /Fishing Bubble has formed in (\S+?)!/i;
+export const BUBBLE_LOC_RE = /Location:\s*(-?\d+)x\s+(-?\d+)y\s+(-?\d+)z.*?pops in (\d+)\s*m/i;
+const BUBBLE_PAIR_MS = 10 * 1000; // a Location: line only counts this soon after a bubble line
+export const inPveZone = (x, z) => x >= 169 && z >= 116;
+
+export function fishingEmbed({ where, x, y, z, popsAt }) {
+  const t = (ms, style) => `<t:${Math.floor(ms / 1000)}:${style}>`;
+  return {
+    color: COLOR_OK,
+    title: '🎣 Fishing bubble in the PvE zone',
+    description: `A fishing bubble just formed${where ? ` in ${where}` : ''}. Hop on and use it before it pops ${t(popsAt, 'R')}!`,
+    fields: [
+      { name: 'Location', value: `${x}x ${y}y ${z}z`, inline: true },
+      { name: 'Pops', value: t(popsAt, 't'), inline: true },
+    ],
+  };
+}
+
 const BAN_FETCH_DELAYS_MS = [15 * 1000, 60 * 1000, 180 * 1000]; // the site can lag the chat line
 const BAN_POLL_MS = 10 * 60 * 1000; // also re-read the page this often, so unbans show without a new ban
 const BAN_LOOKUP_URL = (player) => `https://cosmicreborn.com/punishments/lookup?search=${encodeURIComponent(player)}`;
@@ -1222,6 +1242,7 @@ export default class WallBot {
 
     // Server broadcasts first — they aren't player chat, so parseChatLine would drop them.
     this._handleShiva(userId, settings, stripFormatting(text)); // no return: a DM can say "shiva"
+    this._handleFishing(userId, settings, stripFormatting(text));
     if (this._handleRaidOutpost(userId, settings, stripFormatting(text))) return;
 
     const parsed = parseChatLine(text, settings.wall_chat_pattern);
@@ -2070,6 +2091,23 @@ export default class WallBot {
     this._persist(userId, state);
     this.broadcast(userId);
     return true;
+  }
+
+  // ---- fishing bubbles ----
+
+  _handleFishing(userId, settings, line, now = Date.now()) {
+    const webhook = settings.fishing_discord_webhook;
+    if (!webhook) return; // blank = off, no fallback
+    const state = this._stateFor(userId);
+    const formed = BUBBLE_RE.exec(line);
+    if (formed) state.bubble = { where: formed[1], at: now };
+    const loc = BUBBLE_LOC_RE.exec(line);
+    if (!loc || !state.bubble || now - state.bubble.at > BUBBLE_PAIR_MS) return;
+    const { where } = state.bubble;
+    state.bubble = null;
+    const [x, y, z, mins] = loc.slice(1).map(Number);
+    if (!inPveZone(x, z)) return;
+    this._postDiscord(userId, webhook, '', fishingEmbed({ where, x, y, z, popsAt: now + mins * 60e3 }));
   }
 
   // ---- ban feed ----
