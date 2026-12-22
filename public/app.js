@@ -572,11 +572,15 @@ function fwatchRow(cls, ...parts) {
   return row;
 }
 
-// Drop one faction from the watch list (the same setting as the factions box above).
-function removeWatchedFaction(name) {
-  const rest = String(settings.fwatch_factions || '').split(/[\s,]+/).filter((x) => x && x.toLowerCase() !== name.toLowerCase());
-  saveSettings({ fwatch_factions: rest.join(', ') });
-  fwatch.factions = fwatch.factions.filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+// Drop one faction from the watch: from the players box when it was found through a player,
+// else from the factions box. The server wipes its reading and log on save.
+function removeWatchedFaction(f) {
+  const key = f.via ? 'fwatch_players' : 'fwatch_factions';
+  const drop = (f.via || f.name).toLowerCase();
+  const rest = String(settings[key] || '').split(/[\s,]+/).filter((x) => x && x.toLowerCase() !== drop);
+  saveSettings({ [key]: rest.join(', ') });
+  fwatch.factions = fwatch.factions.filter((x) => x.faction !== f.faction);
+  fwatch.log = fwatch.log.filter((e) => e.faction !== f.faction);
   renderSettings();
   renderFactionWatch();
 }
@@ -587,16 +591,16 @@ function renderFactionWatch() {
   if (!fwatch.factions.length) {
     const empty = fwatchRow('', ['leaderboard-empty', settings.fwatch_enabled
       ? 'No reading yet. Connect the leaderboard account and Refresh.'
-      : 'Off. Turn it on and list factions above.']);
+      : 'Off. Turn it on and list factions or players above.']);
     list.append(empty);
   }
   for (const f of fwatch.factions) {
     const claims = f.claims == null ? '' : `${Number(f.claims).toLocaleString()}${f.maxClaims ? ` / ${Number(f.maxClaims).toLocaleString()}` : ''} claims`;
-    const head = fwatchRow('', ['leaderboard-name', `${f.name} · ${f.online.length} online`], ['leaderboard-points', claims], ['label-sub', formatAgo(f.updatedAt)]);
+    const head = fwatchRow('', ['leaderboard-name', `${f.name}${f.via ? ` (via ${f.via})` : ''} · ${f.online.length} online`], ['leaderboard-points', claims], ['label-sub', formatAgo(f.updatedAt)]);
     const remove = document.createElement('button');
     remove.className = 'link-btn danger';
     remove.textContent = 'Remove';
-    remove.onclick = () => removeWatchedFaction(f.name);
+    remove.onclick = () => removeWatchedFaction(f);
     head.append(remove);
     list.append(head);
     for (const m of [...f.online].sort((a, b) => a.since - b.since)) {

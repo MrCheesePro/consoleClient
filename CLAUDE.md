@@ -306,8 +306,12 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   `faction_watch.state` (404 on edit = repost; other errors keep the id). Claim changes are
   separate posts from `factionEmbeds`, one per change, to `fwatch_claims_discord_webhook` (else
   the faction watch one, else wall), that pings `discord_ping_role` when `ping_fwatch_claims` is on. The panel's
-  Discord preview fetches `GET /api/fwatch/preview` (same builder), so keep layout changes there. Each faction in the panel list has a **Remove** button that edits
-  `fwatch_factions`; saving that setting re-sends the `factionWatch` snapshot so every tab drops it at once. Test fixture in `test/wallbot.test.js` is trimmed from a real reply.
+  Discord preview fetches `GET /api/fwatch/preview` (same builder), so keep layout changes there. `fwatch_players` also runs `/f f <player>` (after the factions)
+  and watches the faction in the reply: keyed by that faction, `state.via` = the player, skipped unless the player is
+  on the member list (the late-reply guard) and when that faction was already read this round. A player who
+  switches factions drops their old faction. Each faction in the panel list has a **Remove** button that edits
+  `fwatch_factions` (or `fwatch_players` when found via a player); saving either runs `pruneFactionWatch`, which
+  **deletes** the reading and log of every faction no longer watched, then re-sends the `factionWatch` snapshot. Test fixture in `test/wallbot.test.js` is trimmed from a real reply.
 - `BotSession#_redact` strips the verify password out of console lines before they reach the
   panel. The `onChat` observer still gets the raw line, because `WallBot` has to compare against
   it — keep that asymmetry if you touch the `messagestr` handler.

@@ -153,8 +153,11 @@ export function createApiRouter({ botManager, emitToUser }) {
     botManager.applySettings(userId);
     // Every open panel (the saver included) gets the canonical row.
     emitToUser(userId, { type: 'settings', settings: updated });
-    // The faction list view only shows listed factions: redraw it now, not at the next poll.
-    if ('fwatch_factions' in req.body) emitToUser(userId, botManager.factionWatchSnapshot(userId));
+    // A faction or player taken off the watch is wiped (reading + log), and every tab redraws now.
+    if ('fwatch_factions' in req.body || 'fwatch_players' in req.body) {
+      botManager.pruneFactionWatch(userId);
+      emitToUser(userId, botManager.factionWatchSnapshot(userId));
+    }
     res.json(updated);
   });
 

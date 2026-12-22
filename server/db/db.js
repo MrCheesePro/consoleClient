@@ -138,6 +138,7 @@ db.exec(`
     tax_log_discord_webhook TEXT  NOT NULL DEFAULT '',
     fwatch_enabled        INTEGER NOT NULL DEFAULT 0,
     fwatch_factions       TEXT    NOT NULL DEFAULT '',
+    fwatch_players        TEXT    NOT NULL DEFAULT '',
     fwatch_interval_min   INTEGER NOT NULL DEFAULT 5,
     fwatch_discord_webhook TEXT   NOT NULL DEFAULT '',
     fwatch_claims_discord_webhook TEXT NOT NULL DEFAULT '',
@@ -298,6 +299,7 @@ db.exec(`
   addColumn('tax_log_discord_webhook', `tax_log_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('fwatch_enabled', `fwatch_enabled INTEGER NOT NULL DEFAULT 0`);
   addColumn('fwatch_factions', `fwatch_factions TEXT NOT NULL DEFAULT ''`);
+  addColumn('fwatch_players', `fwatch_players TEXT NOT NULL DEFAULT ''`);
   addColumn('fwatch_interval_min', `fwatch_interval_min INTEGER NOT NULL DEFAULT 5`);
   addColumn('fwatch_discord_webhook', `fwatch_discord_webhook TEXT NOT NULL DEFAULT ''`);
   addColumn('fwatch_claims_discord_webhook', `fwatch_claims_discord_webhook TEXT NOT NULL DEFAULT ''`);
@@ -517,7 +519,7 @@ const SETTINGS_FIELDS = [
   'discord_ping_role', 'ping_weewoo', 'ping_raid_outpost', 'wall_board_sort',
   'check_board_discord_webhook', 'ban_discord_webhook', 'match_discord_webhook', 'match_nsfw', 'fishing_discord_webhook',
   'tax_discord_webhook', 'tax_log_discord_webhook',
-  'fwatch_enabled', 'fwatch_factions', 'fwatch_interval_min', 'fwatch_discord_webhook', 'fwatch_claims_discord_webhook', 'ping_fwatch_claims',
+  'fwatch_enabled', 'fwatch_factions', 'fwatch_players', 'fwatch_interval_min', 'fwatch_discord_webhook', 'fwatch_claims_discord_webhook', 'ping_fwatch_claims',
   ...Object.keys(COMMAND_DEFAULTS),
 ];
 
@@ -551,6 +553,13 @@ export const upsertFactionWatch = db.prepare(`
 export const insertFactionLog = db.prepare(`
   INSERT INTO faction_watch_log (user_id, faction, kind, text, at) VALUES (@user_id, @faction, @kind, @text, @at)
 `);
+const deleteFactionWatchStmt = db.prepare(`DELETE FROM faction_watch WHERE user_id = ? AND faction = ?`);
+const deleteFactionLogStmt = db.prepare(`DELETE FROM faction_watch_log WHERE user_id = ? AND faction = ?`);
+/** Wipe one faction's saved reading and its whole activity log (it was removed from the watch). */
+export const forgetFactionWatch = db.transaction((userId, faction) => {
+  deleteFactionWatchStmt.run(userId, faction);
+  deleteFactionLogStmt.run(userId, faction);
+});
 export const recentFactionLog = db.prepare(`
   SELECT faction, kind, text, at FROM faction_watch_log WHERE user_id = ? ORDER BY at DESC, id DESC LIMIT 150
 `);

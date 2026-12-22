@@ -2533,3 +2533,35 @@ test('fishing bubbles: only a PvE bubble right after its "formed" line posts', (
   assert.equal(posts.length, 1);
   assert.match(posts[0].description, /\/ruins/);
 });
+
+test('faction watch by player: /f f <player> watches their faction, removing them wipes it', async () => {
+  const { default: BotManager } = await import('../server/bots/BotManager.js');
+  const errors = [];
+  const bm = new BotManager({ emitToUser: (_u, m) => { if (m.type === 'error') errors.push(m.message); } });
+  bm._postFactionEvents = async () => null;
+  const ran = [];
+  bm.sessions.set(`${USER}:1`, {
+    status: 'online', account: { id: 1, username: 'bot1' },
+    runCommandCaptureRich: async (cmd) => { ran.push(cmd); return FF_SAMPLE; },
+  });
+  try {
+    db.updateSettings(USER, { leaderboard_account: '', fwatch_factions: '', fwatch_players: 'Ghost, kamop' });
+    await bm.refreshFactionWatch(USER);
+    assert.deepEqual(ran, ['/f f Ghost', '/f f kamop']);
+    assert.match(errors.join('\n'), /didn't list Ghost/, 'a player not on the reply is skipped');
+    let snap = bm.factionWatchSnapshot(USER);
+    assert.deepEqual(snap.factions.map((f) => [f.faction, f.via]), [['silence', 'kamop']]);
+
+    db.updateSettings(USER, { fwatch_players: '' });
+    bm.pruneFactionWatch(USER);
+    snap = bm.factionWatchSnapshot(USER);
+    assert.equal(snap.factions.length, 0);
+    assert.equal(db.getFactionWatch.get(USER, 'silence'), undefined, 'reading wiped, not just hidden');
+  } finally {
+    clearInterval(bm._leaderboardTimer);
+    clearInterval(bm._telemetryTimer);
+    clearInterval(bm._fwatchTimer);
+    bm.wallBot.stopAll();
+    db.updateSettings(USER, { fwatch_players: '' });
+  }
+});

@@ -4,7 +4,7 @@ import { parseFactionInfo, diffFaction, describeEvent, factionEmbeds, factionLis
 import {
   getSettings, listAccounts, getAccountById, getLeaderboard, upsertLeaderboard,
   logChatLine, pruneChat,
-  getFactionWatch, listFactionWatch, upsertFactionWatch, insertFactionLog, recentFactionLog, getTaxPreset,
+  getFactionWatch, listFactionWatch, upsertFactionWatch, forgetFactionWatch, insertFactionLog, recentFactionLog, getTaxPreset,
 } from '../db/db.js';
 
 const MAX_BOTS_PER_USER = Number(process.env.MAX_BOTS_PER_USER || 20);
@@ -353,11 +353,31 @@ export default class BotManager {
 
   // ---- Faction watch (/f f) ----
 
-  /** Panel snapshot: the watched factions (current list only) and the recent event log. */
+  /**
+   * Saved faction rows still on the watch: listed in the factions box, or found through a player
+   * in the players box (`state.via` = that player's lowercased name).
+   */
+  _watchedFactionRows(userId) {
+    const s = getSettings.get(userId);
+    const factions = new Set(parseFactionList(s?.fwatch_factions).map((f) => f.toLowerCase()));
+    const players = new Set(parseFactionList(s?.fwatch_players).map((p) => p.toLowerCase()));
+    const watched = [], dropped = [];
+    for (const r of listFactionWatch.all(userId)) {
+      const via = JSON.parse(r.state).via;
+      (factions.has(r.faction) || players.has(via) ? watched : dropped).push({ ...r, via });
+    }
+    return { watched, dropped };
+  }
+
+  /** Delete the reading and log of every faction no longer watched (called when the lists are saved). */
+  pruneFactionWatch(userId) {
+    for (const r of this._watchedFactionRows(userId).dropped) forgetFactionWatch(userId, r.faction);
+  }
+
+  /** Panel snapshot: the watched factions (current lists only) and the recent event log. */
   factionWatchSnapshot(userId) {
-    const wanted = new Set(parseFactionList(getSettings.get(userId)?.fwatch_factions).map((f) => f.toLowerCase()));
-    const factions = listFactionWatch.all(userId).filter((r) => wanted.has(r.faction)).map((r) => ({
-      faction: r.faction, name: r.name, claims: r.claims, maxClaims: r.max_claims, updatedAt: r.updated_at,
+    const factions = this._watchedFactionRows(userId).watched.map((r) => ({
+      faction: r.faction, name: r.name, via: r.via || null, claims: r.claims, maxClaims: r.max_claims, updatedAt: r.updated_at,
       online: JSON.parse(r.online), offline: JSON.parse(r.offline),
     }));
     return { type: 'factionWatch', factions, log: recentFactionLog.all(userId) };
@@ -381,9 +401,13 @@ export default class BotManager {
    */
   async refreshFactionWatch(userId, { quiet = false } = {}) {
     const settings = getSettings.get(userId);
-    const factions = parseFactionList(settings?.fwatch_factions);
+    // Factions first, then players (`/f f <player>` shows that player's faction).
+    const targets = [
+      ...parseFactionList(settings?.fwatch_factions).map((query) => ({ query })),
+      ...parseFactionList(settings?.fwatch_players).map((query) => ({ query, player: query.toLowerCase() })),
+    ];
     const fail = (message) => { if (!quiet) this.emitToUser(userId, { type: 'error', message: `Faction watch: ${message}` }); };
-    if (!factions.length) return fail('no factions listed.');
+    if (!targets.length) return fail('no factions or players listed.');
     if (this._fwatchBusy.has(userId)) return;
     const session = this._leaderboardSession(userId, settings);
     if (!session) return fail(settings.leaderboard_account ? 'the leaderboard account is offline.' : 'no online bot to run /f f.');
@@ -391,7 +415,8 @@ export default class BotManager {
     this._fwatchBusy.add(userId);
     this._fwatchLast.set(userId, Date.now());
     try {
-      for (const [i, faction] of factions.entries()) {
+      const done = new Set(); // faction keys already read this round
+      for (const [i, { query: faction, player }] of targets.entries()) {
         if (i) await new Promise((r) => setTimeout(r, FWATCH_GAP_MS));
         if (session.status !== 'online') break;
         const lines = await session.runCommandCaptureRich(`/f f ${faction}`, LEADERBOARD_CAPTURE_MS);
@@ -402,10 +427,18 @@ export default class BotManager {
           this.emitToUser(userId, { type: 'error', message: `Faction watch: no /f f reply for "${faction}".` });
           continue;
         }
-        const key = faction.toLowerCase();
+        // A player lookup is keyed by the faction it returns. Its guard against a late reply for
+        // the previous target is that the player must be on the member list.
+        if (player && ![...info.online, ...info.offline].some((m) => m.name.toLowerCase() === player)) {
+          this.emitToUser(userId, { type: 'error', message: `Faction watch: /f f ${faction} didn't list ${faction} as a member (no faction, or a late reply); skipped.` });
+          continue;
+        }
+        const key = player ? info.name.toLowerCase() : faction.toLowerCase();
+        if (done.has(key)) continue; // a watched player in a faction already read this round
+        done.add(key);
         // A late reply for the previous faction lands in this one's capture window; saving it
         // here would swap the two factions' claims and members. Skip the poll instead.
-        if (info.name.toLowerCase() !== key) {
+        if (!player && info.name.toLowerCase() !== key) {
           this.emitToUser(userId, { type: 'error', message: `Faction watch: got /f f for "${info.name}" while polling "${faction}"; skipped.` });
           continue;
         }
@@ -419,6 +452,7 @@ export default class BotManager {
         }
         const { state, events } = diffFaction(prev, info, now);
         state.recent = recentActivity(prev?.recent, events, now);
+        if (player) state.via = player;
         state.msg = await this._postFactionEvents(userId, settings, info, events, state.recent, row && JSON.parse(row.state).msg, now);
         upsertFactionWatch.run({
           user_id: userId, faction: key, name: info.name, state: JSON.stringify(state),
@@ -426,6 +460,12 @@ export default class BotManager {
           offline: JSON.stringify(info.offline.map((m) => ({ name: m.name, since: m.at }))),
           claims: info.claims, max_claims: info.maxClaims, updated_at: now,
         });
+        // The player switched factions: their old faction stops being watched.
+        if (player) {
+          for (const r of listFactionWatch.all(userId)) {
+            if (r.faction !== key && JSON.parse(r.state).via === player) forgetFactionWatch(userId, r.faction);
+          }
+        }
         for (const e of events) {
           insertFactionLog.run({ user_id: userId, faction: key, kind: e.kind, text: e.kind === 'claims' ? describeEvent(info.name, e) : `${info.name}: ${describeEvent(info.name, e)}`, at: now });
         }
