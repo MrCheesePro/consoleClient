@@ -2107,7 +2107,7 @@ export default class WallBot {
     state.bubble = null;
     const [x, y, z, mins] = loc.slice(1).map(Number);
     if (!inPveZone(x, z)) return;
-    this._postDiscord(userId, webhook, '', fishingEmbed({ where, x, y, z, popsAt: now + mins * 60e3 }));
+    this._postDiscord(userId, webhook, '', fishingEmbed({ where, x, y, z, popsAt: now + mins * 60e3 }), parseRoleId(settings.fishing_ping_role));
   }
 
   // ---- ban feed ----

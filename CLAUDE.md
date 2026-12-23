@@ -229,7 +229,7 @@ There are two *Minecraft-account* auth types (separate from panel auth), chosen 
   a `<t:…:R>` countdown to the site's expiry time.
 - **Fishing bubbles** (`_handleFishing`, Wall Bot view **Fishing** section): `BUBBLE_RE` ("A Fishing Bubble has
   formed in /x!") arms a 10s window; the next `BUBBLE_LOC_RE` line ("Location: 32x 40y -75z - pops in 30m") is
-  posted (`fishingEmbed`) to `fishing_discord_webhook` only when `inPveZone`: **x >= 169 and z >= 116**, both.
+  posted (`fishingEmbed`, pinging `fishing_ping_role` when set) to `fishing_discord_webhook` only when `inPveZone`: **x >= 169 and z >= 116**, both.
   Anything else is PvP and stays quiet. Blank webhook = off, no fallback. Wall account only, like every broadcast.
 - **Find me**: a whisper matching `MATCH_RE` (`find me a goth mommy`) posts a fictional profile card to
   `match_discord_webhook` (blank = off, no fallback). **Verified only, always** (ignores
